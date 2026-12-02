@@ -29,9 +29,23 @@ type responsesConfig struct {
 	// imageLimitOverrides replace the image limits of the endpoint (see
 	// WithImageLimits).
 	imageLimitOverrides llms.ImageLimits
-	// customPayloadValues are written over the configured fields, before the
-	// tools (see ResponsesAPI.WithCustomPayloadValue).
+	// customPayloadValues are endpoint-specific payload fields (see
+	// setCustomPayloadValue).
 	customPayloadValues map[string]any
+}
+
+// setCustomPayloadValue sets a payload field no other option covers. It
+// replaces any field buildResponsesPayload sets from the configuration
+// (model and input included), except "tools" and "tool_choice", which a
+// request with tools writes after it. The fields a transport adds after
+// buildResponsesPayload always win: "stream", "previous_response_id" and
+// "prompt_cache_retention" over HTTP, "type" and "previous_response_id" over
+// WebSocket, and its warmup's "input" and "generate".
+func (c *responsesConfig) setCustomPayloadValue(key string, value any) {
+	if c.customPayloadValues == nil {
+		c.customPayloadValues = make(map[string]any)
+	}
+	c.customPayloadValues[key] = value
 }
 
 // buildResponsesPayload builds the API payload map from config fields, input,

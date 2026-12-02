@@ -15,7 +15,11 @@ const ResponsesEndpoint = "https://openrouter.ai/api/v1/responses"
 //
 // The encrypted reasoning and compaction content an upstream returns is
 // readable only by that upstream, and OpenRouter routes a request that carries
-// it there. Pass a "provider" routing object with WithCustomPayloadValue.
+// it there: pass a "provider" routing object (WithCustomPayloadValue) whose
+// upstreams can all replay it. Reasoning replays only to the endpoint host
+// that produced it, but a compaction is not tied to an endpoint, so one made
+// here and replayed to api.openai.com (or the reverse) is refused there as
+// unreadable.
 func NewResponses(apiKey, model string) *openai.ResponsesAPI {
 	return openai.NewResponsesAPI(apiKey, model).
 		WithEndpoint(ResponsesEndpoint, "OpenRouter").

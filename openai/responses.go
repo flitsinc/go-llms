@@ -52,14 +52,10 @@ func (m *ResponsesAPI) WithEndpoint(endpoint, company string) *ResponsesAPI {
 
 // WithCustomPayloadValue sets a key-value pair in the request payload, for
 // endpoint-specific parameters no other method covers, such as OpenRouter's
-// "provider" routing object. It replaces a configured field of the same name,
-// so do not use it for core fields (model, input, stream): that breaks
-// response parsing.
+// "provider" routing object (see [responsesConfig.setCustomPayloadValue] for
+// which fields it can replace).
 func (m *ResponsesAPI) WithCustomPayloadValue(key string, value any) *ResponsesAPI {
-	if m.customPayloadValues == nil {
-		m.customPayloadValues = make(map[string]any)
-	}
-	m.customPayloadValues[key] = value
+	m.setCustomPayloadValue(key, value)
 	return m
 }
 
