@@ -55,7 +55,7 @@ func TestWebSocketStream_BasicText(t *testing.T) {
 		`{"type":"response.output_item.added","item":{"type":"message","id":"msg_1"}}`,
 		`{"type":"response.output_text.delta","delta":"Hello"}`,
 		`{"type":"response.output_text.delta","delta":" world"}`,
-		`{"type":"response.completed","response":{"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}`,
+		`{"type":"response.completed","response":{"usage":{"input_tokens":10,"input_tokens_details":{"cached_tokens":2,"cache_write_tokens":8},"output_tokens":5,"total_tokens":15}}}`,
 	}
 
 	server := newTestWSServer(t, events)
@@ -89,8 +89,8 @@ func TestWebSocketStream_BasicText(t *testing.T) {
 	}
 
 	usage := stream.Usage()
-	if usage.InputTokens != 10 || usage.OutputTokens != 5 {
-		t.Fatalf("unexpected usage: %+v", usage)
+	if want := (llms.Usage{InputTokens: 10, CachedInputTokens: 2, CacheCreationInputTokens: 8, OutputTokens: 5}); usage != want {
+		t.Fatalf("usage = %+v, want %+v", usage, want)
 	}
 }
 

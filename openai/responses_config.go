@@ -29,6 +29,18 @@ type responsesConfig struct {
 	// imageLimitOverrides replace the image limits of the endpoint (see
 	// WithImageLimits).
 	imageLimitOverrides llms.ImageLimits
+	// customPayloadValues are endpoint-specific payload fields (see
+	// setCustomPayloadValue).
+	customPayloadValues map[string]any
+}
+
+// setCustomPayloadValue backs ResponsesAPI.WithCustomPayloadValue and
+// WebSocketResponsesAPI.WithCustomPayloadValue.
+func (c *responsesConfig) setCustomPayloadValue(key string, value any) {
+	if c.customPayloadValues == nil {
+		c.customPayloadValues = make(map[string]any)
+	}
+	c.customPayloadValues[key] = value
 }
 
 // buildResponsesPayload builds the API payload map from config fields, input,
@@ -128,6 +140,10 @@ func (c *responsesConfig) buildResponsesPayload(
 
 	if c.promptCacheKey != "" {
 		payload["prompt_cache_key"] = c.promptCacheKey
+	}
+
+	for k, v := range c.customPayloadValues {
+		payload[k] = v
 	}
 
 	if toolbox != nil || len(c.specialTools) > 0 {

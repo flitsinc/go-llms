@@ -9,6 +9,13 @@ import (
 	"github.com/flitsinc/go-llms/openai"
 )
 
+// OpenRouter's API endpoints.
+const (
+	ChatCompletionsEndpoint = "https://openrouter.ai/api/v1/chat/completions"
+	ResponsesEndpoint       = "https://openrouter.ai/api/v1/responses"
+	MessagesEndpoint        = "https://openrouter.ai/api/v1/messages"
+)
+
 // Provider is an OpenRouter-configured Chat Completions client.
 type Provider = openai.ChatCompletionsAPI
 
@@ -24,7 +31,7 @@ type Reasoning struct {
 // checked against the image limits of the model's vendor (see ImageLimitsFor).
 func New(apiKey, model string) *Provider {
 	return openai.New(apiKey, model).
-		WithEndpoint("https://openrouter.ai/api/v1/chat/completions", "OpenRouter").
+		WithEndpoint(ChatCompletionsEndpoint, "OpenRouter").
 		WithCacheControlPromptHints().
 		WithAssistantReasoningReplay().
 		WithFlatCustomTools().

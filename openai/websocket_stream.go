@@ -75,14 +75,7 @@ func (s *WebSocketStream) Search() llms.SearchActivity {
 }
 
 func (s *WebSocketStream) Usage() llms.Usage {
-	if s.usage == nil {
-		return llms.Usage{}
-	}
-	return llms.Usage{
-		CachedInputTokens: s.usage.InputTokensDetails.CachedTokens,
-		InputTokens:       s.usage.InputTokens,
-		OutputTokens:      s.usage.OutputTokens,
-	}
+	return s.usage.llmsUsage()
 }
 
 func (s *WebSocketStream) Iter() func(yield func(llms.StreamStatus) bool) {
