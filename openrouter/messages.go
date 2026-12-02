@@ -2,9 +2,6 @@ package openrouter
 
 import "github.com/flitsinc/go-llms/anthropic"
 
-// MessagesEndpoint is OpenRouter's Anthropic Messages API endpoint.
-const MessagesEndpoint = "https://openrouter.ai/api/v1/messages"
-
 // NewMessages returns an Anthropic Messages client for OpenRouter's
 // /api/v1/messages endpoint, which authenticates with a bearer token. Unlike
 // Chat Completions, it carries Anthropic-native request and response blocks,

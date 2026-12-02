@@ -22,9 +22,8 @@ func TestBuildResponsesPayload_CustomPayloadValues(t *testing.T) {
 	payload, err := m.buildResponsesPayload(nil, "", toolbox, nil)
 	require.NoError(t, err)
 
-	raw, err := json.Marshal(map[string]any{"provider": payload["provider"], "reasoning": payload["reasoning"]})
-	require.NoError(t, err)
-	assert.JSONEq(t, `{"provider":{"order":["openai"]},"reasoning":{"effort":"low"}}`, string(raw), "a custom value replaces a configured field")
+	assert.Equal(t, map[string]any{"order": []string{"openai"}}, payload["provider"])
+	assert.Equal(t, map[string]any{"effort": "low"}, payload["reasoning"], "a custom value replaces a configured field")
 	declared, ok := payload["tools"].([]any)
 	require.True(t, ok, "the toolbox's tools replace a custom tools value, got %T", payload["tools"])
 	require.Len(t, declared, 1)
