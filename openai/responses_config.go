@@ -34,13 +34,8 @@ type responsesConfig struct {
 	customPayloadValues map[string]any
 }
 
-// setCustomPayloadValue sets a payload field no other option covers. It
-// replaces any field buildResponsesPayload sets from the configuration
-// (model and input included), except "tools" and "tool_choice", which a
-// request with tools writes after it. The fields a transport adds after
-// buildResponsesPayload always win: "stream", "previous_response_id" and
-// "prompt_cache_retention" over HTTP, "type" and "previous_response_id" over
-// WebSocket, and its warmup's "input" and "generate".
+// setCustomPayloadValue backs ResponsesAPI.WithCustomPayloadValue and
+// WebSocketResponsesAPI.WithCustomPayloadValue.
 func (c *responsesConfig) setCustomPayloadValue(key string, value any) {
 	if c.customPayloadValues == nil {
 		c.customPayloadValues = make(map[string]any)

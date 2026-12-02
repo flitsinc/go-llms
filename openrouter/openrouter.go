@@ -9,8 +9,12 @@ import (
 	"github.com/flitsinc/go-llms/openai"
 )
 
-// ChatCompletionsEndpoint is OpenRouter's Chat Completions API endpoint.
-const ChatCompletionsEndpoint = "https://openrouter.ai/api/v1/chat/completions"
+// OpenRouter's OpenAI-compatible API endpoints. MessagesEndpoint (messages.go)
+// is its Anthropic Messages one.
+const (
+	ChatCompletionsEndpoint = "https://openrouter.ai/api/v1/chat/completions"
+	ResponsesEndpoint       = "https://openrouter.ai/api/v1/responses"
+)
 
 // Provider is an OpenRouter-configured Chat Completions client.
 type Provider = openai.ChatCompletionsAPI

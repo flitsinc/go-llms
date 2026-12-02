@@ -2,9 +2,6 @@ package openrouter
 
 import "github.com/flitsinc/go-llms/openai"
 
-// ResponsesEndpoint is OpenRouter's OpenAI Responses API endpoint.
-const ResponsesEndpoint = "https://openrouter.ai/api/v1/responses"
-
 // NewResponses returns an OpenAI Responses client for OpenRouter's
 // /api/v1/responses endpoint. Unlike Chat Completions, it carries Responses
 // output items as they are, so features such as server-side compaction keep

@@ -52,8 +52,12 @@ func (m *ResponsesAPI) WithEndpoint(endpoint, company string) *ResponsesAPI {
 
 // WithCustomPayloadValue sets a key-value pair in the request payload, for
 // endpoint-specific parameters no other method covers, such as OpenRouter's
-// "provider" routing object (see [responsesConfig.setCustomPayloadValue] for
-// which fields it can replace).
+// "provider" routing object. It replaces any field set from the
+// configuration, model and input included, except "tools" and "tool_choice",
+// which a request with tools writes after it. Fields the transport adds win
+// when it adds them: "stream" always, "previous_response_id" when a previous
+// response is set, and "prompt_cache_retention" when a message asks for a
+// long cache.
 func (m *ResponsesAPI) WithCustomPayloadValue(key string, value any) *ResponsesAPI {
 	m.setCustomPayloadValue(key, value)
 	return m
@@ -331,15 +335,7 @@ func (s *ResponsesStream) Search() llms.SearchActivity {
 }
 
 func (s *ResponsesStream) Usage() llms.Usage {
-	if s.usage == nil {
-		return llms.Usage{}
-	}
-	return llms.Usage{
-		CachedInputTokens:        s.usage.InputTokensDetails.CachedTokens,
-		CacheCreationInputTokens: s.usage.InputTokensDetails.CacheWriteTokens,
-		InputTokens:              s.usage.InputTokens,
-		OutputTokens:             s.usage.OutputTokens,
-	}
+	return s.usage.llmsUsage()
 }
 
 func (s *ResponsesStream) Iter() func(yield func(llms.StreamStatus) bool) {

@@ -103,7 +103,9 @@ func (m *WebSocketResponsesAPI) WithConn(conn *websocket.Conn) *WebSocketRespons
 }
 
 // WithCustomPayloadValue sets a key-value pair in the request payload, as
-// [ResponsesAPI.WithCustomPayloadValue] does.
+// [ResponsesAPI.WithCustomPayloadValue] does. Over WebSocket the transport's
+// fields are "type" always, "previous_response_id" when a previous response
+// is set, and the warmup's "input" and "generate".
 func (m *WebSocketResponsesAPI) WithCustomPayloadValue(key string, value any) *WebSocketResponsesAPI {
 	m.setCustomPayloadValue(key, value)
 	return m

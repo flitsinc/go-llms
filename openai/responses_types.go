@@ -3,6 +3,7 @@ package openai
 import (
 	"encoding/json"
 
+	"github.com/flitsinc/go-llms/llms"
 	"github.com/flitsinc/go-llms/tools"
 )
 
@@ -755,12 +756,27 @@ type responsesUsage struct {
 	OutputTokensDetails OutputTokensDetails `json:"output_tokens_details"`
 }
 
+// llmsUsage is u as llms.Usage, the zero value when u is nil. InputTokens
+// includes the cached and cache-written tokens.
+func (u *responsesUsage) llmsUsage() llms.Usage {
+	if u == nil {
+		return llms.Usage{}
+	}
+	return llms.Usage{
+		CachedInputTokens:        u.InputTokensDetails.CachedTokens,
+		CacheCreationInputTokens: u.InputTokensDetails.CacheWriteTokens,
+		InputTokens:              u.InputTokens,
+		OutputTokens:             u.OutputTokens,
+	}
+}
+
 // InputTokensDetails represents input token details
 // Note: Similar to ChatCompletions API but with fewer fields
 type InputTokensDetails struct {
 	CachedTokens int `json:"cached_tokens"`
 	// CacheWriteTokens is the part of the input written to the prompt cache.
-	// OpenAI does not report it; OpenRouter's Responses endpoint does.
+	// OpenAI does not report it; OpenRouter's Responses endpoint does. Like
+	// CachedTokens it is included in input_tokens.
 	CacheWriteTokens int `json:"cache_write_tokens"`
 }
 
