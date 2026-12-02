@@ -29,6 +29,9 @@ type responsesConfig struct {
 	// imageLimitOverrides replace the image limits of the endpoint (see
 	// WithImageLimits).
 	imageLimitOverrides llms.ImageLimits
+	// customPayloadValues are written over the configured fields, before the
+	// tools (see ResponsesAPI.WithCustomPayloadValue).
+	customPayloadValues map[string]any
 }
 
 // buildResponsesPayload builds the API payload map from config fields, input,
@@ -128,6 +131,10 @@ func (c *responsesConfig) buildResponsesPayload(
 
 	if c.promptCacheKey != "" {
 		payload["prompt_cache_key"] = c.promptCacheKey
+	}
+
+	for k, v := range c.customPayloadValues {
+		payload[k] = v
 	}
 
 	if toolbox != nil || len(c.specialTools) > 0 {
