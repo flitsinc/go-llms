@@ -759,6 +759,9 @@ type responsesUsage struct {
 // Note: Similar to ChatCompletions API but with fewer fields
 type InputTokensDetails struct {
 	CachedTokens int `json:"cached_tokens"`
+	// CacheWriteTokens is the part of the input written to the prompt cache.
+	// OpenAI does not report it; OpenRouter's Responses endpoint does.
+	CacheWriteTokens int `json:"cache_write_tokens"`
 }
 
 // OutputTokensDetails represents output token details

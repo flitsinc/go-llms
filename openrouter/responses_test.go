@@ -43,7 +43,7 @@ func (c *requestCapture) RoundTrip(req *http.Request) (*http.Response, error) {
 func TestNewResponses_SendsToOpenRouterWithItsRouting(t *testing.T) {
 	capture := &requestCapture{sse: ": OPENROUTER PROCESSING\n\n" +
 		"data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"delta\":\"Hi\"}\n\n" +
-		"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"gen-1\",\"usage\":{\"input_tokens\":10,\"output_tokens\":1,\"cost\":0.001}}}\n\n" +
+		"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"gen-1\",\"usage\":{\"input_tokens\":10,\"input_tokens_details\":{\"cached_tokens\":2,\"cache_write_tokens\":8},\"output_tokens\":1,\"cost\":0.001}}}\n\n" +
 		"data: [DONE]\n\n"}
 	m := NewResponses("or-key", "openai/gpt-6-luna").
 		WithCustomPayloadValue("provider", map[string]any{"order": []string{"openai", "azure"}, "allow_fallbacks": false})
@@ -54,6 +54,8 @@ func TestNewResponses_SendsToOpenRouterWithItsRouting(t *testing.T) {
 	stream.Iter()(func(llms.StreamStatus) bool { return true })
 	require.NoError(t, stream.Err())
 	assert.Equal(t, content.Content{&content.Text{Text: "Hi"}}, stream.Message().Content)
+	// OpenRouter reports cache writes, which OpenAI itself does not.
+	assert.Equal(t, llms.Usage{InputTokens: 10, CachedInputTokens: 2, CacheCreationInputTokens: 8, OutputTokens: 1}, stream.Usage())
 
 	require.Len(t, capture.requests, 1)
 	assert.Equal(t, ResponsesEndpoint, capture.requests[0].URL.String())

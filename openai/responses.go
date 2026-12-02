@@ -335,9 +335,10 @@ func (s *ResponsesStream) Usage() llms.Usage {
 		return llms.Usage{}
 	}
 	return llms.Usage{
-		CachedInputTokens: s.usage.InputTokensDetails.CachedTokens,
-		InputTokens:       s.usage.InputTokens,
-		OutputTokens:      s.usage.OutputTokens,
+		CachedInputTokens:        s.usage.InputTokensDetails.CachedTokens,
+		CacheCreationInputTokens: s.usage.InputTokensDetails.CacheWriteTokens,
+		InputTokens:              s.usage.InputTokens,
+		OutputTokens:             s.usage.OutputTokens,
 	}
 }
 
