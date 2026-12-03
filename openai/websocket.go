@@ -184,7 +184,9 @@ func (m *WebSocketResponsesAPI) WithPromptCacheKey(key string) *WebSocketRespons
 }
 
 // WithPromptCacheBreakpoints sends cache hints as prompt cache breakpoints, as
-// [ResponsesAPI.WithPromptCacheBreakpoints] does.
+// [ResponsesAPI.WithPromptCacheBreakpoints] does. This transport never sends
+// prompt_cache_retention, so a long hint's 12-hour breakpoint is its only
+// extended lifetime.
 func (m *WebSocketResponsesAPI) WithPromptCacheBreakpoints() *WebSocketResponsesAPI {
 	m.promptCacheBreakpoints = true
 	return m
@@ -350,24 +352,14 @@ func (m *WebSocketResponsesAPI) Generate(
 		return newWebSocketStreamError(err)
 	}
 
-	// Build instructions from system prompt.
-	var instructions string
-	var systemInputs []ResponseInput
-	if text, ok := systemPrompt.AsString(); ok {
-		instructions = text
-	} else {
-		systemMsg := llms.Message{Role: "system", Content: systemPrompt}
-		var err error
-		systemInputs, err = convertMessageToInput(systemMsg, inputConversion{cacheBreakpoints: m.promptCacheBreakpoints})
-		if err != nil {
-			return newWebSocketStreamError(fmt.Errorf("websocket: failed to convert system message: %w", err))
-		}
+	conversion := m.newInputConversion(messages, m.endpoint)
+	instructions, systemInputs, err := conversion.systemPromptInput(systemPrompt)
+	if err != nil {
+		return newWebSocketStreamError(fmt.Errorf("websocket: failed to convert system message: %w", err))
 	}
 
 	// request builds the response.create envelope for msgs, chained to
 	// previousResponseID when it is set.
-	conversion := newInputConversion(messages, m.endpoint)
-	conversion.cacheBreakpoints = m.promptCacheBreakpoints
 	request := func(msgs []llms.Message, previousResponseID string) ([]byte, error) {
 		input := slices.Clone(systemInputs)
 		for _, msg := range msgs {
@@ -377,6 +369,7 @@ func (m *WebSocketResponsesAPI) Generate(
 			}
 			input = append(input, msgInputs...)
 		}
+		limitPromptCacheBreakpoints(input)
 		return m.buildRequestEnvelope(input, instructions, previousResponseID, toolbox, jsonOutputSchema)
 	}
 	send := func(conn *websocket.Conn, data []byte) error {

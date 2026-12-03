@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/flitsinc/go-llms/content"
@@ -141,23 +142,29 @@ func (m *ResponsesAPI) WithPromptCacheKey(key string) *ResponsesAPI {
 }
 
 // WithPromptCacheBreakpoints sends each content.CacheHint as an OpenAI prompt
-// cache breakpoint on the text or image block before it, so the prefix up to
-// the hint is cached even when what follows differs between requests. A
+// cache breakpoint on the text, image or file block before it, so the prefix
+// up to the hint is cached even when what follows differs between requests. A
 // "long" hint asks for a 12-hour cache and replaces prompt_cache_retention.
 //
-// OpenAI reads the cache only at breakpoints. Without them it places one at
-// the end of the leading system and developer messages, so a system prompt
-// whose last part varies per conversation (a shared part, a hint, then
-// per-request text) never shares its cache. Chat Completions through
-// OpenRouter gets the same effect from cache_control (see
-// openrouter.WithCacheControlPromptHints), but OpenRouter's Responses endpoint
-// does not translate block cache_control (verified live 2026-12-03).
+// OpenAI looks a prefix up only where a breakpoint ends it. Its own (the
+// request stays in implicit mode) sits at the end of the latest user message
+// or tool response, and the system prompt's only boundary is its end. So a
+// system prompt that ends in per-conversation text (a shared part, a hint,
+// then this request's details) shares nothing across conversations without
+// the hint's breakpoint. Chat Completions through OpenRouter gets the same
+// breakpoints from cache_control (see openrouter.WithCacheControlPromptHints);
+// OpenRouter's Responses endpoint does not translate it (verified live
+// 2026-12-03).
+//
+// The system prompt always goes in a system input item, because top-level
+// instructions cannot carry a breakpoint and, from GPT-6.2 on, are rendered
+// after the input and never cached. A request keeps at most
+// maxPromptCacheBreakpoints (see limitPromptCacheBreakpoints). A hint in a
+// tool result or an assistant message marks nothing: OpenAI's own breakpoint
+// covers the latest tool response.
 //
 // Only GPT-5.6 and newer accept breakpoints; older models refuse the request
-// with "prompt_cache_breakpoint is not supported on this model". A hint
-// after any other block (a file, or none) sends no breakpoint. A system
-// prompt with a hint goes in a system input item, because OpenAI refuses a
-// breakpoint in top-level instructions.
+// with "prompt_cache_breakpoint is not supported on this model".
 // https://developers.openai.com/api/docs/guides/prompt-caching
 func (m *ResponsesAPI) WithPromptCacheBreakpoints() *ResponsesAPI {
 	m.promptCacheBreakpoints = true
@@ -194,32 +201,11 @@ func (m *ResponsesAPI) Generate(
 		return newResponsesStreamError(err)
 	}
 
-	// Build the input array
-	var input []ResponseInput
-
-	// Handle system prompt
-	var instructions string
-
-	// Check if system prompt is a single text item
-	if text, ok := systemPrompt.AsString(); ok {
-		// Single text item - use instructions field
-		instructions = text
-	} else {
-		// Multiple items or non-text content - add as system message
-		systemMsg := llms.Message{
-			Role:    "system",
-			Content: systemPrompt,
-		}
-		systemInputs, err := convertMessageToInput(systemMsg, inputConversion{cacheBreakpoints: m.promptCacheBreakpoints})
-		if err != nil {
-			return newResponsesStreamError(fmt.Errorf("responses: failed to convert system message: %w", err))
-		}
-		input = append(input, systemInputs...)
+	conversion := m.newInputConversion(messages, m.endpoint)
+	instructions, input, err := conversion.systemPromptInput(systemPrompt)
+	if err != nil {
+		return newResponsesStreamError(fmt.Errorf("responses: failed to convert system message: %w", err))
 	}
-
-	// Convert messages to input items
-	conversion := newInputConversion(messages, m.endpoint)
-	conversion.cacheBreakpoints = m.promptCacheBreakpoints
 	for _, msg := range messages {
 		msgInputs, err := convertMessageToInput(msg, conversion)
 		if err != nil {
@@ -227,6 +213,7 @@ func (m *ResponsesAPI) Generate(
 		}
 		input = append(input, msgInputs...)
 	}
+	limitPromptCacheBreakpoints(input)
 
 	payload, err := m.buildResponsesPayload(input, instructions, toolbox, jsonOutputSchema)
 	if err != nil {
@@ -477,6 +464,27 @@ type inputConversion struct {
 	cacheBreakpoints bool
 }
 
+// newInputConversion prepares the conversion of a request's system prompt and
+// messages to endpoint under this configuration.
+func (c *responsesConfig) newInputConversion(messages []llms.Message, endpoint string) inputConversion {
+	conversion := newInputConversion(messages, endpoint)
+	conversion.cacheBreakpoints = c.promptCacheBreakpoints
+	return conversion
+}
+
+// systemPromptInput places a system prompt: a single text in top-level
+// instructions, anything else in a leading system input item. With cache
+// breakpoints it always takes the item, because instructions cannot carry a
+// breakpoint and, from GPT-6.2 on, are rendered after the input and never
+// cached.
+func (conversion inputConversion) systemPromptInput(systemPrompt content.Content) (string, []ResponseInput, error) {
+	if text, ok := systemPrompt.AsString(); ok && !conversion.cacheBreakpoints {
+		return text, nil, nil
+	}
+	items, err := convertMessageToInput(llms.Message{Role: "system", Content: systemPrompt}, conversion)
+	return "", items, err
+}
+
 // newInputConversion prepares the conversion of messages for a request to
 // endpoint. Callers build it once per message list.
 func newInputConversion(messages []llms.Message, endpoint string) inputConversion {
@@ -510,7 +518,7 @@ func convertMessageToInput(msg llms.Message, conversion inputConversion) ([]Resp
 
 	switch msg.Role {
 	case "user", "system", "developer":
-		content, err := convertContentToInputContent(msg.Content, conversion.cacheBreakpoints)
+		content, err := conversion.inputContent(msg.Content)
 		if err != nil {
 			return nil, err
 		}
@@ -639,7 +647,7 @@ func convertMessageToInput(msg llms.Message, conversion inputConversion) ([]Resp
 		}
 
 		if len(msg.Content) > 1 {
-			secondaryContent, err := convertContentToInputContent(msg.Content[1:], conversion.cacheBreakpoints)
+			secondaryContent, err := conversion.inputContent(msg.Content[1:])
 			if err != nil {
 				return nil, err
 			}
@@ -671,10 +679,10 @@ func convertMessageToInput(msg llms.Message, conversion inputConversion) ([]Resp
 	return nil, fmt.Errorf("unsupported role %q", msg.Role)
 }
 
-// convertContentToInputContent converts content.Content to InputContent array.
-// With cacheBreakpoints, a cache hint becomes a prompt cache breakpoint on the
+// inputContent converts content.Content to InputContent array. With
+// cacheBreakpoints, a cache hint becomes a prompt cache breakpoint on the
 // block before it; otherwise hints are dropped.
-func convertContentToInputContent(c content.Content, cacheBreakpoints bool) ([]InputContent, error) {
+func (conversion inputConversion) inputContent(c content.Content) ([]InputContent, error) {
 	var inputContent []InputContent
 
 	for _, item := range c {
@@ -706,7 +714,7 @@ func convertContentToInputContent(c content.Content, cacheBreakpoints bool) ([]I
 		case *content.Thought:
 			// Skip thoughts in input
 		case *content.CacheHint:
-			if cacheBreakpoints && len(inputContent) > 0 {
+			if conversion.cacheBreakpoints && len(inputContent) > 0 {
 				last := len(inputContent) - 1
 				inputContent[last] = withPromptCacheBreakpoint(inputContent[last], v)
 			}
@@ -718,20 +726,58 @@ func convertContentToInputContent(c content.Content, cacheBreakpoints bool) ([]I
 	return inputContent, nil
 }
 
-// withPromptCacheBreakpoint returns block with a breakpoint for hint, or block
-// unchanged when its type takes no breakpoint.
-func withPromptCacheBreakpoint(block InputContent, hint *content.CacheHint) InputContent {
-	breakpoint := &PromptCacheBreakpoint{Mode: "explicit"}
+// newPromptCacheBreakpoint is the breakpoint for hint.
+func newPromptCacheBreakpoint(hint *content.CacheHint) *PromptCacheBreakpoint {
+	breakpoint := &PromptCacheBreakpoint{Mode: promptCacheBreakpointExplicit}
 	if hint.Duration == "long" {
-		breakpoint.TTL = "12h"
+		breakpoint.TTL = promptCacheBreakpointLongTTL
 	}
-	switch b := block.(type) {
-	case InputText:
-		b.PromptCacheBreakpoint = breakpoint
-		return b
-	case InputImage:
-		b.PromptCacheBreakpoint = breakpoint
-		return b
+	return breakpoint
+}
+
+// withPromptCacheBreakpoint returns block with a breakpoint for hint, or block
+// unchanged when its type takes none.
+func withPromptCacheBreakpoint(block InputContent, hint *content.CacheHint) InputContent {
+	if b, ok := block.(breakpointBlock); ok {
+		return b.withPromptCacheBreakpoint(newPromptCacheBreakpoint(hint))
 	}
 	return block
+}
+
+// maxPromptCacheBreakpoints is how many explicit breakpoints one request
+// keeps. OpenAI writes at most four cache entries per request and its own
+// breakpoint (at the end of the latest user message or tool response) takes
+// one; past that it skips the earliest breakpoints (verified live 2026-12-03:
+// with five, the first two wrote nothing).
+const maxPromptCacheBreakpoints = 3
+
+// limitPromptCacheBreakpoints keeps the first breakpoint in input and the last
+// maxPromptCacheBreakpoints-1, and clears the rest. The first usually ends the
+// system prompt that other conversations share, the last ones the
+// conversation so far; left to OpenAI, the first would be skipped.
+func limitPromptCacheBreakpoints(input []ResponseInput) {
+	type position struct{ item, block int }
+	var marked []position
+	for i, item := range input {
+		msg, ok := item.(InputMessage)
+		if !ok {
+			continue
+		}
+		for j, block := range msg.Content {
+			if b, ok := block.(breakpointBlock); ok && b.promptCacheBreakpoint() != nil {
+				marked = append(marked, position{i, j})
+			}
+		}
+	}
+	if len(marked) <= maxPromptCacheBreakpoints {
+		return
+	}
+	for _, p := range marked[1 : len(marked)-(maxPromptCacheBreakpoints-1)] {
+		// The content may be shared with a cloned system prompt input that
+		// a later request reuses, so it is copied before the change.
+		msg := input[p.item].(InputMessage)
+		msg.Content = slices.Clone(msg.Content)
+		msg.Content[p.block] = msg.Content[p.block].(breakpointBlock).withPromptCacheBreakpoint(nil)
+		input[p.item] = msg
+	}
 }
