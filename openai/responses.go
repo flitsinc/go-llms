@@ -57,7 +57,7 @@ func (m *ResponsesAPI) WithEndpoint(endpoint, company string) *ResponsesAPI {
 // which a request with tools writes after it. Fields the transport adds win
 // when it adds them: "stream" always, "previous_response_id" when a previous
 // response is set, and "prompt_cache_retention" when a message asks for a
-// long cache.
+// long cache without [ResponsesAPI.WithPromptCacheBreakpoints].
 func (m *ResponsesAPI) WithCustomPayloadValue(key string, value any) *ResponsesAPI {
 	m.setCustomPayloadValue(key, value)
 	return m
@@ -140,6 +140,30 @@ func (m *ResponsesAPI) WithPromptCacheKey(key string) *ResponsesAPI {
 	return m
 }
 
+// WithPromptCacheBreakpoints sends each content.CacheHint as an OpenAI prompt
+// cache breakpoint on the text or image block before it, so the prefix up to
+// the hint is cached even when what follows differs between requests. A
+// "long" hint asks for a 12-hour cache and replaces prompt_cache_retention.
+//
+// OpenAI reads the cache only at breakpoints. Without them it places one at
+// the end of the leading system and developer messages, so a system prompt
+// whose last part varies per conversation (a shared part, a hint, then
+// per-request text) never shares its cache. Chat Completions through
+// OpenRouter gets the same effect from cache_control (see
+// openrouter.WithCacheControlPromptHints), but OpenRouter's Responses endpoint
+// does not translate block cache_control (verified live 2026-12-03).
+//
+// Only GPT-5.6 and newer accept breakpoints; older models refuse the request
+// with "prompt_cache_breakpoint is not supported on this model". A hint
+// after any other block (a file, or none) sends no breakpoint. A system
+// prompt with a hint goes in a system input item, because OpenAI refuses a
+// breakpoint in top-level instructions.
+// https://developers.openai.com/api/docs/guides/prompt-caching
+func (m *ResponsesAPI) WithPromptCacheBreakpoints() *ResponsesAPI {
+	m.promptCacheBreakpoints = true
+	return m
+}
+
 func (m *ResponsesAPI) WithVerbosity(verbosity Verbosity) *ResponsesAPI {
 	m.verbosity = verbosity
 	return m
@@ -186,7 +210,7 @@ func (m *ResponsesAPI) Generate(
 			Role:    "system",
 			Content: systemPrompt,
 		}
-		systemInputs, err := convertMessageToInput(systemMsg, inputConversion{})
+		systemInputs, err := convertMessageToInput(systemMsg, inputConversion{cacheBreakpoints: m.promptCacheBreakpoints})
 		if err != nil {
 			return newResponsesStreamError(fmt.Errorf("responses: failed to convert system message: %w", err))
 		}
@@ -195,6 +219,7 @@ func (m *ResponsesAPI) Generate(
 
 	// Convert messages to input items
 	conversion := newInputConversion(messages, m.endpoint)
+	conversion.cacheBreakpoints = m.promptCacheBreakpoints
 	for _, msg := range messages {
 		msgInputs, err := convertMessageToInput(msg, conversion)
 		if err != nil {
@@ -212,8 +237,9 @@ func (m *ResponsesAPI) Generate(
 		payload["previous_response_id"] = m.previousResponseID
 	}
 
-	// Enable extended prompt caching (24h) when any content contains a "long" cache hint.
-	if hasLongCacheHint(systemPrompt, messages) {
+	// Enable extended prompt caching (24h) when any content contains a "long"
+	// cache hint. Breakpoints carry their own lifetime instead.
+	if !m.promptCacheBreakpoints && hasLongCacheHint(systemPrompt, messages) {
 		payload["prompt_cache_retention"] = "24h"
 	}
 
@@ -446,6 +472,9 @@ type inputConversion struct {
 	// reasoningEndpoint). Reasoning content replays only to the endpoint
 	// that produced it.
 	reasoningEndpoint string
+	// cacheBreakpoints sends cache hints as prompt cache breakpoints (see
+	// ResponsesAPI.WithPromptCacheBreakpoints).
+	cacheBreakpoints bool
 }
 
 // newInputConversion prepares the conversion of messages for a request to
@@ -481,7 +510,7 @@ func convertMessageToInput(msg llms.Message, conversion inputConversion) ([]Resp
 
 	switch msg.Role {
 	case "user", "system", "developer":
-		content, err := convertContentToInputContent(msg.Content)
+		content, err := convertContentToInputContent(msg.Content, conversion.cacheBreakpoints)
 		if err != nil {
 			return nil, err
 		}
@@ -610,7 +639,7 @@ func convertMessageToInput(msg llms.Message, conversion inputConversion) ([]Resp
 		}
 
 		if len(msg.Content) > 1 {
-			secondaryContent, err := convertContentToInputContent(msg.Content[1:])
+			secondaryContent, err := convertContentToInputContent(msg.Content[1:], conversion.cacheBreakpoints)
 			if err != nil {
 				return nil, err
 			}
@@ -642,8 +671,10 @@ func convertMessageToInput(msg llms.Message, conversion inputConversion) ([]Resp
 	return nil, fmt.Errorf("unsupported role %q", msg.Role)
 }
 
-// convertContentToInputContent converts content.Content to InputContent array
-func convertContentToInputContent(c content.Content) ([]InputContent, error) {
+// convertContentToInputContent converts content.Content to InputContent array.
+// With cacheBreakpoints, a cache hint becomes a prompt cache breakpoint on the
+// block before it; otherwise hints are dropped.
+func convertContentToInputContent(c content.Content, cacheBreakpoints bool) ([]InputContent, error) {
 	var inputContent []InputContent
 
 	for _, item := range c {
@@ -675,11 +706,32 @@ func convertContentToInputContent(c content.Content) ([]InputContent, error) {
 		case *content.Thought:
 			// Skip thoughts in input
 		case *content.CacheHint:
-			// Skip cache hints
+			if cacheBreakpoints && len(inputContent) > 0 {
+				last := len(inputContent) - 1
+				inputContent[last] = withPromptCacheBreakpoint(inputContent[last], v)
+			}
 		default:
 			return nil, fmt.Errorf("openai responses: unsupported content item type %T", item)
 		}
 	}
 
 	return inputContent, nil
+}
+
+// withPromptCacheBreakpoint returns block with a breakpoint for hint, or block
+// unchanged when its type takes no breakpoint.
+func withPromptCacheBreakpoint(block InputContent, hint *content.CacheHint) InputContent {
+	breakpoint := &PromptCacheBreakpoint{Mode: "explicit"}
+	if hint.Duration == "long" {
+		breakpoint.TTL = "12h"
+	}
+	switch b := block.(type) {
+	case InputText:
+		b.PromptCacheBreakpoint = breakpoint
+		return b
+	case InputImage:
+		b.PromptCacheBreakpoint = breakpoint
+		return b
+	}
+	return block
 }

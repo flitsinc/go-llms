@@ -183,6 +183,13 @@ func (m *WebSocketResponsesAPI) WithPromptCacheKey(key string) *WebSocketRespons
 	return m
 }
 
+// WithPromptCacheBreakpoints sends cache hints as prompt cache breakpoints, as
+// [ResponsesAPI.WithPromptCacheBreakpoints] does.
+func (m *WebSocketResponsesAPI) WithPromptCacheBreakpoints() *WebSocketResponsesAPI {
+	m.promptCacheBreakpoints = true
+	return m
+}
+
 func (m *WebSocketResponsesAPI) WithVerbosity(verbosity Verbosity) *WebSocketResponsesAPI {
 	m.verbosity = verbosity
 	return m
@@ -351,7 +358,7 @@ func (m *WebSocketResponsesAPI) Generate(
 	} else {
 		systemMsg := llms.Message{Role: "system", Content: systemPrompt}
 		var err error
-		systemInputs, err = convertMessageToInput(systemMsg, inputConversion{})
+		systemInputs, err = convertMessageToInput(systemMsg, inputConversion{cacheBreakpoints: m.promptCacheBreakpoints})
 		if err != nil {
 			return newWebSocketStreamError(fmt.Errorf("websocket: failed to convert system message: %w", err))
 		}
@@ -360,6 +367,7 @@ func (m *WebSocketResponsesAPI) Generate(
 	// request builds the response.create envelope for msgs, chained to
 	// previousResponseID when it is set.
 	conversion := newInputConversion(messages, m.endpoint)
+	conversion.cacheBreakpoints = m.promptCacheBreakpoints
 	request := func(msgs []llms.Message, previousResponseID string) ([]byte, error) {
 		input := slices.Clone(systemInputs)
 		for _, msg := range msgs {

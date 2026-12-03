@@ -736,7 +736,7 @@ func TestConvertContentToInputContent_EncodesDocuments(t *testing.T) {
 		&content.DocumentURL{URL: "https://example.com/files/report.pdf"},
 		&content.DocumentURL{URL: "https://cdn.example.com/blobs/8f3a.bin", MimeType: "application/pdf"},
 		&content.DocumentURL{URL: "https://cdn.example.com/blobs/8f3a"},
-	})
+	}, false)
 	require.NoError(t, err)
 	encoded, err := json.Marshal(inputs)
 	require.NoError(t, err)

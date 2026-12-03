@@ -24,8 +24,11 @@ type responsesConfig struct {
 	user              string
 	metadata          map[string]string
 	promptCacheKey    string
-	compaction        *ContextCompaction
-	specialTools      []ResponseTool
+	// promptCacheBreakpoints sends each cache hint as a prompt cache
+	// breakpoint (see ResponsesAPI.WithPromptCacheBreakpoints).
+	promptCacheBreakpoints bool
+	compaction             *ContextCompaction
+	specialTools           []ResponseTool
 	// imageLimitOverrides replace the image limits of the endpoint (see
 	// WithImageLimits).
 	imageLimitOverrides llms.ImageLimits

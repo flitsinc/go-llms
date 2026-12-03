@@ -46,21 +46,34 @@ func (InputMessage) responseItem()  {}
 
 // InputText implements InputContent for text content
 type InputText struct {
-	Type string `json:"type"` // "input_text"
-	Text string `json:"text"`
+	Type                  string                 `json:"type"` // "input_text"
+	Text                  string                 `json:"text"`
+	PromptCacheBreakpoint *PromptCacheBreakpoint `json:"prompt_cache_breakpoint,omitempty"`
 }
 
 func (InputText) inputContent() {}
 
 // InputImage implements InputContent for image content
 type InputImage struct {
-	Type     string `json:"type"` // "input_image"
-	ImageURL string `json:"image_url,omitempty"`
-	FileID   string `json:"file_id,omitempty"`
-	Detail   string `json:"detail"` // "high", "low", "auto"
+	Type                  string                 `json:"type"` // "input_image"
+	ImageURL              string                 `json:"image_url,omitempty"`
+	FileID                string                 `json:"file_id,omitempty"`
+	Detail                string                 `json:"detail"` // "high", "low", "auto"
+	PromptCacheBreakpoint *PromptCacheBreakpoint `json:"prompt_cache_breakpoint,omitempty"`
 }
 
 func (InputImage) inputContent() {}
+
+// PromptCacheBreakpoint marks the end of a reusable prompt prefix on the
+// content block it is set on (see [ResponsesAPI.WithPromptCacheBreakpoints]).
+// https://developers.openai.com/api/docs/guides/prompt-caching
+type PromptCacheBreakpoint struct {
+	// Mode is "explicit".
+	Mode string `json:"mode"`
+	// TTL is the minimum cache lifetime, "30m" (the default when empty) or
+	// "12h".
+	TTL string `json:"ttl,omitempty"`
+}
 
 // InputFile implements InputContent for file content
 type InputFile struct {
