@@ -1,0 +1,184 @@
+package openai
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/flitsinc/go-llms/content"
+	"github.com/flitsinc/go-llms/llms"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// A system prompt with a shared part, a hint, then per-conversation text, as
+// Builder's front desk sends it: the shared part is the cacheable prefix.
+var breakpointSystemPrompt = content.Content{
+	&content.Text{Text: "shared instructions"},
+	&content.CacheHint{Duration: "long"},
+	&content.Text{Text: "this project's details"},
+}
+
+var breakpointMessages = []llms.Message{{Role: "user", Content: content.Content{
+	&content.Text{Text: "hi"},
+	&content.CacheHint{Duration: "short"},
+}}}
+
+// generateCapturingBody runs one Responses request against a local server and
+// returns the JSON body it received.
+func generateCapturingBody(t *testing.T, api *ResponsesAPI) map[string]any {
+	t.Helper()
+	var body map[string]any
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"type\":\"response.completed\"}\n\n"))
+	}))
+	defer ts.Close()
+
+	stream := api.WithEndpoint(ts.URL, "Test").Generate(context.Background(), breakpointSystemPrompt, breakpointMessages, nil, nil)
+	for range stream.Iter() {
+	}
+	require.NoError(t, stream.Err())
+	return body
+}
+
+const expectedBreakpointInput = `[
+	{"type":"message","role":"system","content":[
+		{"type":"input_text","text":"shared instructions","prompt_cache_breakpoint":{"mode":"explicit","ttl":"12h"}},
+		{"type":"input_text","text":"this project's details"}
+	]},
+	{"type":"message","role":"user","content":[
+		{"type":"input_text","text":"hi","prompt_cache_breakpoint":{"mode":"explicit"}}
+	]}
+]`
+
+func TestResponsesAPI_PromptCacheBreakpointsMarkEachHint(t *testing.T) {
+	body := generateCapturingBody(t, NewResponsesAPI("", "gpt-6").WithPromptCacheBreakpoints())
+
+	input, err := json.Marshal(body["input"])
+	require.NoError(t, err)
+	assert.JSONEq(t, expectedBreakpointInput, string(input))
+	assert.NotContains(t, body, "instructions")
+	// The long hint's lifetime is on its breakpoint; the older-model
+	// retention setting would be a second, conflicting lifetime.
+	assert.NotContains(t, body, "prompt_cache_retention")
+}
+
+// Without the option the hints are dropped as before, because models older
+// than GPT-5.6 refuse any breakpoint.
+func TestResponsesAPI_WithoutPromptCacheBreakpointsSendsNone(t *testing.T) {
+	body := generateCapturingBody(t, NewResponsesAPI("", "gpt-5.5"))
+
+	input, err := json.Marshal(body["input"])
+	require.NoError(t, err)
+	assert.NotContains(t, string(input), "prompt_cache_breakpoint")
+	assert.Equal(t, "24h", body["prompt_cache_retention"])
+}
+
+func TestWebSocketResponsesAPI_PromptCacheBreakpointsMarkEachHint(t *testing.T) {
+	requests := make(chan map[string]any, 1)
+	server := newChainRefusingWSServer(t, requests, "")
+	defer server.Close()
+
+	provider := NewWebSocketResponsesAPI("test-token", "gpt-6").WithEndpoint(wsEndpoint(server), "Test").WithPromptCacheBreakpoints()
+	defer provider.Close()
+
+	stream := provider.Generate(context.Background(), breakpointSystemPrompt, breakpointMessages, nil, nil)
+	for range stream.Iter() {
+	}
+	require.NoError(t, stream.Err())
+
+	req := <-requests
+	input, err := json.Marshal(req["input"])
+	require.NoError(t, err)
+	assert.JSONEq(t, expectedBreakpointInput, string(input))
+}
+
+// A breakpoint goes on the text, image or file block before the hint (all
+// three verified live 2026-12-03); a hint with no block before it marks
+// nothing.
+func TestInputContent_BreakpointOnTheBlockBeforeEachHint(t *testing.T) {
+	inputs, err := inputConversion{cacheBreakpoints: true}.inputContent(content.Content{
+		&content.CacheHint{Duration: "short"},
+		&content.ImageURL{URL: "https://example.com/a.png"},
+		&content.CacheHint{Duration: "short"},
+		&content.DocumentURL{URL: "https://example.com/report.pdf"},
+		&content.CacheHint{Duration: "long"},
+		&content.Text{Text: "after"},
+	})
+	require.NoError(t, err)
+	encoded, err := json.Marshal(inputs)
+	require.NoError(t, err)
+	assert.JSONEq(t, `[
+		{"type":"input_image","image_url":"https://example.com/a.png","detail":"auto","prompt_cache_breakpoint":{"mode":"explicit"}},
+		{"type":"input_file","filename":"document.pdf","file_url":"https://example.com/report.pdf","prompt_cache_breakpoint":{"mode":"explicit","ttl":"12h"}},
+		{"type":"input_text","text":"after"}
+	]`, string(encoded))
+}
+
+// With breakpoints a plain-text system prompt still goes in a system item:
+// top-level instructions cannot carry a breakpoint, and models from GPT-6.2 on
+// never cache them. Without breakpoints it stays in instructions.
+func TestResponsesAPI_PromptCacheBreakpointsKeepSystemPromptOutOfInstructions(t *testing.T) {
+	for _, tc := range []struct {
+		api              *ResponsesAPI
+		wantInstructions bool
+	}{
+		{NewResponsesAPI("", "gpt-6").WithPromptCacheBreakpoints(), false},
+		{NewResponsesAPI("", "gpt-5.5"), true},
+	} {
+		var body map[string]any
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {\"type\":\"response.completed\"}\n\n"))
+		}))
+		stream := tc.api.WithEndpoint(ts.URL, "Test").Generate(context.Background(), content.FromText("sys"), []llms.Message{{Role: "user", Content: content.FromText("hi")}}, nil, nil)
+		for range stream.Iter() {
+		}
+		ts.Close()
+		require.NoError(t, stream.Err())
+		if tc.wantInstructions {
+			assert.Equal(t, "sys", body["instructions"])
+			continue
+		}
+		assert.NotContains(t, body, "instructions")
+		first, err := json.Marshal(body["input"].([]any)[0])
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"type":"message","role":"system","content":[{"type":"input_text","text":"sys"}]}`, string(first))
+	}
+}
+
+// Past maxPromptCacheBreakpoints a request keeps the first breakpoint (the
+// shared system prompt) and the latest ones. OpenAI would skip the earliest.
+func TestLimitPromptCacheBreakpoints_KeepsFirstAndLatest(t *testing.T) {
+	hint := &content.CacheHint{Duration: "short"}
+	conversion := inputConversion{cacheBreakpoints: true}
+	_, input, err := conversion.systemPromptInput(content.Content{
+		&content.Text{Text: "s1"}, hint, &content.Text{Text: "s2"}, hint,
+	})
+	require.NoError(t, err)
+	systemContent := input[0].(InputMessage).Content
+	for _, text := range []string{"u1", "u2", "u3"} {
+		items, err := convertMessageToInput(llms.Message{Role: "user", Content: content.Content{&content.Text{Text: text}, hint}}, conversion)
+		require.NoError(t, err)
+		input = append(input, items...)
+	}
+
+	limitPromptCacheBreakpoints(input)
+
+	var kept []string
+	for _, item := range input {
+		for _, block := range item.(InputMessage).Content {
+			if text := block.(InputText); text.PromptCacheBreakpoint != nil {
+				kept = append(kept, text.Text)
+			}
+		}
+	}
+	assert.Equal(t, []string{"s1", "u2", "u3"}, kept)
+	assert.NotNil(t, systemContent[1].(InputText).PromptCacheBreakpoint,
+		"the system prompt's own input, which a WebSocket retry reuses, keeps its breakpoints")
+}

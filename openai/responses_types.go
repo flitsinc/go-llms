@@ -46,29 +46,78 @@ func (InputMessage) responseItem()  {}
 
 // InputText implements InputContent for text content
 type InputText struct {
-	Type string `json:"type"` // "input_text"
-	Text string `json:"text"`
+	Type                  string                 `json:"type"` // "input_text"
+	Text                  string                 `json:"text"`
+	PromptCacheBreakpoint *PromptCacheBreakpoint `json:"prompt_cache_breakpoint,omitempty"`
 }
 
 func (InputText) inputContent() {}
 
 // InputImage implements InputContent for image content
 type InputImage struct {
-	Type     string `json:"type"` // "input_image"
-	ImageURL string `json:"image_url,omitempty"`
-	FileID   string `json:"file_id,omitempty"`
-	Detail   string `json:"detail"` // "high", "low", "auto"
+	Type                  string                 `json:"type"` // "input_image"
+	ImageURL              string                 `json:"image_url,omitempty"`
+	FileID                string                 `json:"file_id,omitempty"`
+	Detail                string                 `json:"detail"` // "high", "low", "auto"
+	PromptCacheBreakpoint *PromptCacheBreakpoint `json:"prompt_cache_breakpoint,omitempty"`
 }
 
 func (InputImage) inputContent() {}
 
+// PromptCacheBreakpoint marks the end of a reusable prompt prefix on the
+// content block it is set on (see [ResponsesAPI.WithPromptCacheBreakpoints]).
+// https://developers.openai.com/api/docs/guides/prompt-caching
+type PromptCacheBreakpoint struct {
+	// Mode is promptCacheBreakpointExplicit.
+	Mode string `json:"mode"`
+	// TTL is the minimum cache lifetime: empty for OpenAI's default of 30
+	// minutes, or promptCacheBreakpointLongTTL.
+	TTL string `json:"ttl,omitempty"`
+}
+
+const (
+	promptCacheBreakpointExplicit = "explicit"
+	// promptCacheBreakpointLongTTL is the lifetime of a "long" cache hint:
+	// OpenAI's longest.
+	promptCacheBreakpointLongTTL = "12h"
+)
+
+// breakpointBlock is a content block that can carry a prompt cache
+// breakpoint.
+type breakpointBlock interface {
+	InputContent
+	promptCacheBreakpoint() *PromptCacheBreakpoint
+	// withPromptCacheBreakpoint returns the block with breakpoint, which nil
+	// clears.
+	withPromptCacheBreakpoint(breakpoint *PromptCacheBreakpoint) InputContent
+}
+
+func (b InputText) promptCacheBreakpoint() *PromptCacheBreakpoint { return b.PromptCacheBreakpoint }
+func (b InputText) withPromptCacheBreakpoint(breakpoint *PromptCacheBreakpoint) InputContent {
+	b.PromptCacheBreakpoint = breakpoint
+	return b
+}
+
+func (b InputImage) promptCacheBreakpoint() *PromptCacheBreakpoint { return b.PromptCacheBreakpoint }
+func (b InputImage) withPromptCacheBreakpoint(breakpoint *PromptCacheBreakpoint) InputContent {
+	b.PromptCacheBreakpoint = breakpoint
+	return b
+}
+
+func (b InputFile) promptCacheBreakpoint() *PromptCacheBreakpoint { return b.PromptCacheBreakpoint }
+func (b InputFile) withPromptCacheBreakpoint(breakpoint *PromptCacheBreakpoint) InputContent {
+	b.PromptCacheBreakpoint = breakpoint
+	return b
+}
+
 // InputFile implements InputContent for file content
 type InputFile struct {
-	Type     string `json:"type"` // "input_file"
-	FileID   string `json:"file_id,omitempty"`
-	FileData string `json:"file_data,omitempty"` // a data URI
-	FileURL  string `json:"file_url,omitempty"`
-	Filename string `json:"filename,omitempty"`
+	Type                  string                 `json:"type"` // "input_file"
+	FileID                string                 `json:"file_id,omitempty"`
+	FileData              string                 `json:"file_data,omitempty"` // a data URI
+	FileURL               string                 `json:"file_url,omitempty"`
+	Filename              string                 `json:"filename,omitempty"`
+	PromptCacheBreakpoint *PromptCacheBreakpoint `json:"prompt_cache_breakpoint,omitempty"`
 }
 
 func (InputFile) inputContent() {}

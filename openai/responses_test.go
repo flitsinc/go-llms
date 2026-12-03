@@ -731,7 +731,7 @@ func TestConvertMessageToInput_PhaseWithReasoningAndToolCalls(t *testing.T) {
 // OpenAI reads the file's type from its name, so a document that names none
 // is named for its type: the declared one over a guess from the URL's path.
 func TestConvertContentToInputContent_EncodesDocuments(t *testing.T) {
-	inputs, err := convertContentToInputContent(content.Content{
+	inputs, err := inputConversion{}.inputContent(content.Content{
 		&content.DocumentURL{URL: "data:application/pdf;base64,JVBERi0=", Filename: "menu.pdf"},
 		&content.DocumentURL{URL: "https://example.com/files/report.pdf"},
 		&content.DocumentURL{URL: "https://cdn.example.com/blobs/8f3a.bin", MimeType: "application/pdf"},
