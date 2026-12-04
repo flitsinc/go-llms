@@ -169,9 +169,9 @@ func (m *Model) WithCustomPayloadValue(key string, value any) *Model {
 // is added only when the request has one: a request without cache hints
 // stays uncached. Anthropic requires a longer TTL to come before a shorter
 // one, and in a valid request the first hint has the longest. Anthropic
-// refuses a request with more than maxCacheBreakpoints breakpoints, so the
-// marker is left out when the request already has that many (a top-level
-// "cache_control" set with [Model.WithCustomPayloadValue] counts as one).
+// refuses a request with more than four breakpoints, so the marker is left
+// out when the request already has four (a top-level "cache_control" set
+// with [Model.WithCustomPayloadValue] counts as one).
 // https://platform.claude.com/docs/en/build-with-claude/prompt-caching
 func (m *Model) WithToolsCacheBreakpoint() *Model {
 	m.toolsCacheBreakpoint = true
