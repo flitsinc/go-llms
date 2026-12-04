@@ -14,6 +14,7 @@ import (
 
 	"github.com/flitsinc/go-llms/content"
 	"github.com/flitsinc/go-llms/llms"
+	"github.com/flitsinc/go-llms/tools"
 )
 
 // rawString encodes s as a JSON string for the raw wire fields.
@@ -126,7 +127,9 @@ type capturedRequest struct {
 	Body    map[string]json.RawMessage
 }
 
-func captureGenerate(t *testing.T, m *Model, messages []llms.Message) capturedRequest {
+// captureGenerate runs one request against a local server and returns the
+// headers and JSON body it received.
+func captureGenerate(t *testing.T, m *Model, system content.Content, messages []llms.Message, toolbox *tools.Toolbox) capturedRequest {
 	t.Helper()
 	ch := make(chan capturedRequest, 1)
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -139,7 +142,7 @@ func captureGenerate(t *testing.T, m *Model, messages []llms.Message) capturedRe
 	}))
 	defer ts.Close()
 	m.endpoint = ts.URL
-	stream := m.Generate(context.Background(), nil, messages, nil, nil)
+	stream := m.Generate(context.Background(), system, messages, toolbox, nil)
 	stream.Iter()(func(llms.StreamStatus) bool { return true })
 	require.NoError(t, stream.Err())
 	return <-ch
@@ -150,7 +153,7 @@ func TestAnthropic_ContextCompactionRequest(t *testing.T) {
 		TriggerInputTokens: 600000,
 		Instructions:       "Do not call tools.",
 	})
-	req := captureGenerate(t, m, []llms.Message{{Role: "user", Content: content.FromText("hi")}})
+	req := captureGenerate(t, m, nil, []llms.Message{{Role: "user", Content: content.FromText("hi")}}, nil)
 
 	assert.ElementsMatch(t, []string{"context-1m-2025-08-07", "compact-2026-01-12"}, req.Headers.Values("Anthropic-Beta"))
 	assert.JSONEq(t, `{"edits":[{"type":"compact_20260112","trigger":{"type":"input_tokens","value":600000},"instructions":"Do not call tools."}]}`, string(req.Body["context_management"]))
@@ -160,14 +163,14 @@ func TestAnthropic_ContextCompactionRequest(t *testing.T) {
 
 func TestAnthropic_ReplaysCompactionBlockVerbatim(t *testing.T) {
 	m := New("key", "claude-opus-4-6")
-	req := captureGenerate(t, m, []llms.Message{
+	req := captureGenerate(t, m, nil, []llms.Message{
 		{Role: "assistant", Content: content.Content{
 			&content.Compaction{Provider: "anthropic", Text: "Summary."},
 			&content.CacheHint{Duration: "long"},
 			&content.Text{Text: "Continuing."},
 		}},
 		{Role: "user", Content: content.FromText("next")},
-	})
+	}, nil)
 
 	// Replaying a compaction block requires the beta even without new compaction.
 	assert.Equal(t, []string{"compact-2026-01-12"}, req.Headers.Values("Anthropic-Beta"))
@@ -232,10 +235,10 @@ func TestAnthropicStream_CompactionEncryptedContentRoundTrip(t *testing.T) {
 	want := content.Compaction{Provider: content.CompactionProviderAnthropic, Text: "Summary.", Encrypted: "enc_1"}
 	assert.Equal(t, want, stream.Compaction())
 
-	req := captureGenerate(t, New("key", "claude-opus-4-6"), []llms.Message{
+	req := captureGenerate(t, New("key", "claude-opus-4-6"), nil, []llms.Message{
 		{Role: "assistant", Content: content.Content{&want}},
 		{Role: "user", Content: content.FromText("next")},
-	})
+	}, nil)
 	assert.JSONEq(t, `[
 		{"role":"assistant","content":[{"type":"compaction","content":"Summary.","encrypted_content":"enc_1"}]},
 		{"role":"user","content":[{"type":"text","text":"next"}]}
@@ -269,11 +272,11 @@ func TestAnthropicStream_ContextUsageFillsMissingIterationCacheBuckets(t *testin
 }
 
 func TestAnthropic_BearerAuth(t *testing.T) {
-	req := captureGenerate(t, New("key", "claude-opus-4-6").WithBearerAuth(), []llms.Message{{Role: "user", Content: content.FromText("hi")}})
+	req := captureGenerate(t, New("key", "claude-opus-4-6").WithBearerAuth(), nil, []llms.Message{{Role: "user", Content: content.FromText("hi")}}, nil)
 	assert.Equal(t, "Bearer key", req.Headers.Get("Authorization"))
 	assert.Empty(t, req.Headers.Get("X-API-Key"))
 
-	req = captureGenerate(t, New("key", "claude-opus-4-6"), []llms.Message{{Role: "user", Content: content.FromText("hi")}})
+	req = captureGenerate(t, New("key", "claude-opus-4-6"), nil, []llms.Message{{Role: "user", Content: content.FromText("hi")}}, nil)
 	assert.Equal(t, "key", req.Headers.Get("X-API-Key"))
 	assert.Empty(t, req.Headers.Get("Authorization"))
 }

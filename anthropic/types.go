@@ -38,6 +38,9 @@ type Tool struct {
 	Name        string            `json:"name"`
 	Description string            `json:"description"`
 	InputSchema tools.ValueSchema `json:"input_schema"`
+	// CacheControl caches the tool list up to and including this tool (see
+	// [Model.WithToolsCacheBreakpoint]).
+	CacheControl *CacheControl `json:"cache_control,omitempty"`
 }
 
 // ToolChoice strongly types Anthropic tool_choice per docs:
@@ -109,7 +112,7 @@ type contentItem struct {
 	IsError   bool        `json:"is_error,omitempty"`    // Whether the tool result is an error
 
 	// Cache control for content up to this point.
-	CacheControl *cacheControl `json:"cache_control,omitempty"`
+	CacheControl *CacheControl `json:"cache_control,omitempty"`
 
 	// Document-specific fields:
 
@@ -141,12 +144,6 @@ type source struct {
 	URL       string `json:"url,omitempty"`        // URL of the image
 	FileID    string `json:"file_id,omitempty"`    // File ID for uploaded files
 	Content   string `json:"content,omitempty"`    // Content for document sources
-}
-
-// cacheControl represents cache control settings for a content block.
-type cacheControl struct {
-	Type string `json:"type"`          // Cache control type, currently only "ephemeral"
-	TTL  string `json:"ttl,omitempty"` // Time-to-live: "5m" (5 minutes) or "1h" (1 hour), defaults to "5m"
 }
 
 // streamEvent represents an event in the streaming response.
