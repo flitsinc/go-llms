@@ -38,6 +38,9 @@ type Tool struct {
 	Name        string            `json:"name"`
 	Description string            `json:"description"`
 	InputSchema tools.ValueSchema `json:"input_schema"`
+	// CacheControl caches the tool list up to and including this tool (see
+	// Model.WithToolsCacheBreakpoint).
+	CacheControl *cacheControl `json:"cache_control,omitempty"`
 }
 
 // ToolChoice strongly types Anthropic tool_choice per docs:

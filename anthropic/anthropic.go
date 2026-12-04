@@ -30,8 +30,10 @@ type Model struct {
 	customPayloadValues map[string]any
 	betaFeatures        []string
 	contextCompaction   *ContextCompaction
-	bearerAuth          bool
-	httpClient          *http.Client
+	// toolsCacheBreakpoint marks the last tool (see WithToolsCacheBreakpoint).
+	toolsCacheBreakpoint bool
+	bearerAuth           bool
+	httpClient           *http.Client
 	// imageLimitOverrides replace the limits of ImageLimitsFor (see
 	// WithImageLimits).
 	imageLimitOverrides llms.ImageLimits
@@ -154,6 +156,28 @@ func (m *Model) WithCustomPayloadValue(key string, value any) *Model {
 	return m
 }
 
+// WithToolsCacheBreakpoint gives the tool definitions their own prompt cache
+// breakpoint. Anthropic renders the tools before the system prompt and reads
+// a cached prefix only where an earlier request put a breakpoint. Without
+// one on the tools, they are cached only as part of the prefix up to the
+// first content.CacheHint, so two requests with the same tools and different
+// system prompts share nothing. With this option the last tool, after the
+// toolbox's Choice has filtered the list, gets a cache_control, and the
+// second request reads the tools the first one wrote.
+//
+// The marker is a copy of the request's first cache hint, TTL included, and
+// is added only when the request has one: a request without cache hints
+// stays uncached. Anthropic requires a longer TTL to come before a shorter
+// one, and in a valid request the first hint has the longest. Anthropic
+// refuses a request with more than maxCacheBreakpoints breakpoints, so the
+// marker is left out when the request already has that many (a top-level
+// "cache_control" set with [Model.WithCustomPayloadValue] counts as one).
+// https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+func (m *Model) WithToolsCacheBreakpoint() *Model {
+	m.toolsCacheBreakpoint = true
+	return m
+}
+
 func (m *Model) Company() string {
 	return m.company
 }
@@ -217,8 +241,10 @@ func (m *Model) Generate(
 		payload["model"] = m.model
 	}
 
+	var apiSystemPrompt contentList
 	if systemPrompt != nil {
-		apiSystemPrompt, err := contentFromLLM(systemPrompt)
+		var err error
+		apiSystemPrompt, err = contentFromLLM(systemPrompt)
 		if err != nil {
 			return &Stream{err: fmt.Errorf("anthropic: failed to convert system prompt: %w", err)}
 		}
@@ -322,6 +348,9 @@ func (m *Model) Generate(
 			toolChoice = ToolChoice{Type: "auto"}
 		}
 
+		if m.toolsCacheBreakpoint && len(allTools) > 0 {
+			allTools[len(allTools)-1].CacheControl = m.toolsCacheControl(apiSystemPrompt, apiMessages)
+		}
 		payload["tools"] = allTools
 		payload["tool_choice"] = toolChoice
 	}
@@ -899,6 +928,42 @@ func cacheControlFromHint(hint *content.CacheHint) *cacheControl {
 		cc.TTL = "1h"
 	}
 	return cc
+}
+
+// maxCacheBreakpoints is how many cache_control markers Anthropic accepts in
+// one request.
+const maxCacheBreakpoints = 4
+
+// toolsCacheControl is the marker [Model.WithToolsCacheBreakpoint] puts on
+// the last tool: a copy of the first cache_control in system and messages,
+// or nil when they have none or the request has no breakpoint left.
+func (m *Model) toolsCacheControl(system contentList, messages []message) *cacheControl {
+	var first *cacheControl
+	breakpoints := 0
+	if _, ok := m.customPayloadValues["cache_control"]; ok {
+		// Top-level automatic caching places a breakpoint of its own.
+		breakpoints++
+	}
+	count := func(items contentList) {
+		for _, item := range items {
+			if item.CacheControl == nil {
+				continue
+			}
+			if first == nil {
+				first = item.CacheControl
+			}
+			breakpoints++
+		}
+	}
+	count(system)
+	for _, msg := range messages {
+		count(msg.Content)
+	}
+	if first == nil || breakpoints >= maxCacheBreakpoints {
+		return nil
+	}
+	marker := *first
+	return &marker
 }
 
 func messageFromLLM(m llms.Message) (message, error) {
