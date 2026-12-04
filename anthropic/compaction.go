@@ -114,7 +114,7 @@ func (ci contentItem) MarshalJSON() ([]byte, error) {
 			Content          *string       `json:"content"`
 			EncryptedContent string        `json:"encrypted_content,omitempty"`
 			Signature        string        `json:"signature,omitempty"`
-			CacheControl     *cacheControl `json:"cache_control,omitempty"`
+			CacheControl     *CacheControl `json:"cache_control,omitempty"`
 		}{"compaction", c.Content, c.EncryptedContent, c.Signature, ci.CacheControl})
 	}
 	type plainContentItem contentItem

@@ -919,56 +919,9 @@ func contentFromLLM(llmContent content.Content) (contentList, error) {
 	return cl, nil
 }
 
-func cacheControlFromHint(hint *content.CacheHint) *cacheControl {
-	cc := &cacheControl{Type: "ephemeral"}
-	switch hint.Duration {
-	case "short":
-		cc.TTL = "5m"
-	case "long":
-		cc.TTL = "1h"
-	}
-	return cc
-}
-
-// maxCacheBreakpoints is how many cache_control markers Anthropic accepts in
-// one request.
-const maxCacheBreakpoints = 4
-
-// toolsCacheControl is the marker [Model.WithToolsCacheBreakpoint] puts on
-// the last tool: a copy of the first cache_control in system and messages,
-// or nil when they have none or the request has no breakpoint left.
-func (m *Model) toolsCacheControl(system contentList, messages []message) *cacheControl {
-	var first *cacheControl
-	breakpoints := 0
-	if _, ok := m.customPayloadValues["cache_control"]; ok {
-		// Top-level automatic caching places a breakpoint of its own.
-		breakpoints++
-	}
-	count := func(items contentList) {
-		for _, item := range items {
-			if item.CacheControl == nil {
-				continue
-			}
-			if first == nil {
-				first = item.CacheControl
-			}
-			breakpoints++
-		}
-	}
-	count(system)
-	for _, msg := range messages {
-		count(msg.Content)
-	}
-	if first == nil || breakpoints >= maxCacheBreakpoints {
-		return nil
-	}
-	marker := *first
-	return &marker
-}
-
 func messageFromLLM(m llms.Message) (message, error) {
 	messageContent := m.Content
-	var toolCacheControl *cacheControl
+	var toolCacheControl *CacheControl
 	if m.Role == "tool" {
 		// A tool result is one cacheable block. Its nested text and images
 		// cannot carry breakpoints, including when the result itself is empty.
