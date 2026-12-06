@@ -34,9 +34,12 @@ type HTTPErrorMetadata struct {
 	// LimitSource names the gateway's own spending limit that refused the
 	// request before any upstream provider saw it, as OpenRouter reports it in
 	// metadata.limit_source: "openrouter_credits" (the account's balance),
-	// "openrouter_key_limit" (the API key's own limit), a workspace or
-	// guardrail budget, and so on. Empty when no such limit refused it, as for
-	// a moderation refusal, which shares the key limit's 403.
+	// "openrouter_key_limit" (the API key's own limit),
+	// "openrouter_in_flight_budget", "openrouter_guardrail_budget" or
+	// "openrouter_workspace_budget". Kept as the raw string so a value
+	// OpenRouter adds later still reaches the caller. Empty when no such limit
+	// refused it, as for a moderation refusal, which shares the key limit's
+	// 403.
 	LimitSource string
 }
 

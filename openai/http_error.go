@@ -1,12 +1,12 @@
 package openai
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
 
+	"github.com/flitsinc/go-llms/internal/jsonscalar"
 	"github.com/flitsinc/go-llms/llms"
 )
 
@@ -48,9 +48,9 @@ func (e openAIError) httpError(statusCode int, status string) *llms.HTTPError {
 	return &llms.HTTPError{
 		StatusCode: statusCode,
 		Status:     status,
-		ErrorCode:  rawJSONScalarString(e.Code),
+		ErrorCode:  jsonscalar.String(e.Code),
 		ErrorType:  errType,
-		Param:      rawJSONScalarString(e.Param),
+		Param:      jsonscalar.String(e.Param),
 		Message:    e.Message,
 		Metadata:   metadata,
 	}
@@ -62,7 +62,7 @@ func (e openAIError) httpError(statusCode int, status string) *llms.HTTPError {
 // a chat.completion.chunk carrying a top-level "error" object whose code is
 // the HTTP status the failure would have returned.
 func streamChunkHTTPError(chunk *chatCompletionChunk) *llms.HTTPError {
-	statusCode, _ := strconv.Atoi(rawJSONScalarString(chunk.Error.Code))
+	statusCode, _ := strconv.Atoi(jsonscalar.String(chunk.Error.Code))
 	status := fmt.Sprintf("%d %s", statusCode, http.StatusText(statusCode))
 	httpErr := chunk.Error.httpError(statusCode, status)
 	if httpErr.Metadata.ProviderName == "" {
@@ -76,7 +76,7 @@ func streamChunkHTTPError(chunk *chatCompletionChunk) *llms.HTTPError {
 // HTTPError an HTTP request returns, so callers classify both transports the
 // same way. Without a status the event stays a plain error.
 func (e *StreamError) err(status json.RawMessage) error {
-	statusCode, _ := strconv.Atoi(rawJSONScalarString(status))
+	statusCode, _ := strconv.Atoi(jsonscalar.String(status))
 	if statusCode == 0 {
 		return fmt.Errorf("stream error (%s): %s", e.Code, e.Message)
 	}
@@ -176,17 +176,17 @@ func decodeUpstreamError(raw json.RawMessage) upstreamError {
 // explained them.
 func upstreamErrorFromFields(fields map[string]json.RawMessage) upstreamError {
 	upstream := upstreamError{
-		code:      rawJSONScalarString(fields["code"]),
-		message:   rawJSONScalarString(fields["message"]),
-		errorType: rawJSONScalarString(fields["type"]),
+		code:      jsonscalar.String(fields["code"]),
+		message:   jsonscalar.String(fields["message"]),
+		errorType: jsonscalar.String(fields["type"]),
 	}
-	upstream.statusCode, _ = strconv.Atoi(rawJSONScalarString(fields["status_code"]))
+	upstream.statusCode, _ = strconv.Atoi(jsonscalar.String(fields["status_code"]))
 
 	// "status" is the one genuinely ambiguous key: an HTTP code on most
 	// gateways, and a canonical name such as "INVALID_ARGUMENT" on Google,
 	// where it is the error's type rather than its code. Route it by what it
 	// holds instead of forcing one reading on both.
-	if status := rawJSONScalarString(fields["status"]); status != "" {
+	if status := jsonscalar.String(fields["status"]); status != "" {
 		if code, err := strconv.Atoi(status); err == nil {
 			if upstream.statusCode == 0 {
 				upstream.statusCode = code
@@ -197,24 +197,4 @@ func upstreamErrorFromFields(fields map[string]json.RawMessage) upstreamError {
 	}
 
 	return upstream
-}
-
-func rawJSONScalarString(raw json.RawMessage) string {
-	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
-		return ""
-	}
-
-	var stringValue string
-	if json.Unmarshal(raw, &stringValue) == nil {
-		return stringValue
-	}
-
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	var numberValue json.Number
-	if decoder.Decode(&numberValue) == nil {
-		return numberValue.String()
-	}
-
-	return ""
 }

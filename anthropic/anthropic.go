@@ -451,8 +451,10 @@ func (m *Model) Generate(
 				Error struct {
 					Type    string `json:"type"`
 					Message string `json:"message"`
-					// A gateway serving this format, such as OpenRouter,
-					// names its own spending limit that refused the request.
+					// OpenRouter documents error.metadata.limit_source only
+					// for its OpenAI-compatible endpoints, not for /messages.
+					// The shape is undocumented here and read in case
+					// OpenRouter sends it on this format too.
 					Metadata struct {
 						LimitSource string `json:"limit_source"`
 					} `json:"metadata"`

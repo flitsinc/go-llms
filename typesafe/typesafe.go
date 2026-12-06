@@ -42,6 +42,7 @@ import (
 	"github.com/metalim/jsonmap"
 
 	"github.com/flitsinc/go-llms/content"
+	"github.com/flitsinc/go-llms/internal/jsonscalar"
 	"github.com/flitsinc/go-llms/llms"
 	"github.com/flitsinc/go-llms/tools"
 )
@@ -243,29 +244,13 @@ func httpError(resp *http.Response, body []byte) error {
 	}
 	if json.Unmarshal(body, &envelope) == nil && envelope.Error.Message != "" {
 		httpErr.ErrorType = envelope.Error.Type
-		httpErr.ErrorCode = jsonScalarString(envelope.Error.Code)
+		httpErr.ErrorCode = jsonscalar.String(envelope.Error.Code)
 		httpErr.Message = envelope.Error.Message
 		httpErr.Metadata.LimitSource = envelope.Error.Metadata.LimitSource
 		return httpErr
 	}
 	httpErr.Message = bodySnippet(body)
 	return httpErr
-}
-
-// jsonScalarString reads a JSON string or number as its text, and anything else
-// as empty.
-func jsonScalarString(raw json.RawMessage) string {
-	var text string
-	if json.Unmarshal(raw, &text) == nil {
-		return text
-	}
-	var number json.Number
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	if decoder.Decode(&number) == nil {
-		return number.String()
-	}
-	return ""
 }
 
 // maxErrorSnippet is how many bytes of an unrecognized error body are put in
