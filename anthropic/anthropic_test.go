@@ -940,3 +940,33 @@ func TestGenerate_UnsupportedToolGrammarReturnsStreamError(t *testing.T) {
 	require.Error(t, stream.Err())
 	assert.Contains(t, stream.Err().Error(), "unsupported tool grammar type tools.TextGrammar")
 }
+
+// OpenRouter's Messages endpoint refuses a key past its own spending limit
+// with 403 and names that limit in metadata.limit_source; a moderation refusal
+// shares the 403 but names no limit.
+func TestGenerate_ErrorKeepsGatewayLimitSource(t *testing.T) {
+	cases := []struct {
+		name        string
+		body        string
+		limitSource string
+	}{
+		{"key limit", `{"type":"error","error":{"type":"permission_error","message":"Key limit exceeded (weekly limit).","metadata":{"limit_source":"openrouter_key_limit"}}}`, "openrouter_key_limit"},
+		{"moderation", `{"type":"error","error":{"type":"permission_error","message":"This request contains prohibited content."}}`, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer ts.Close()
+
+			stream := New("key", "claude-opus-4-7").WithEndpoint(ts.URL, "Test").Generate(context.Background(), nil, nil, nil, nil)
+			var httpErr *llms.HTTPError
+			require.ErrorAs(t, stream.Err(), &httpErr)
+			assert.Equal(t, http.StatusForbidden, httpErr.StatusCode)
+			assert.Equal(t, "permission_error", httpErr.ErrorType)
+			assert.Equal(t, tc.limitSource, httpErr.Metadata.LimitSource)
+		})
+	}
+}

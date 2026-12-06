@@ -442,17 +442,22 @@ func TestRenderAnswersRejectsMissingOrMistypedAnswers(t *testing.T) {
 
 func TestHTTPErrorsBecomeHTTPError(t *testing.T) {
 	cases := []struct {
-		name    string
-		status  int
-		body    string
-		message string
-		errType string
+		name        string
+		status      int
+		body        string
+		message     string
+		errType     string
+		code        string
+		limitSource string
 	}{
-		{"nested error", http.StatusTooManyRequests, `{"error": {"type": "rate_limit_error", "message": "slow down"}}`, "slow down", "rate_limit_error"},
+		{"nested error", http.StatusTooManyRequests, `{"error": {"type": "rate_limit_error", "message": "slow down"}}`, "slow down", "rate_limit_error", "", ""},
+		// OpenRouter's envelope, as it refuses a key past its own spending
+		// limit: the status as a numeric code, and the limit that refused it.
+		{"gateway key limit", http.StatusForbidden, `{"error":{"message":"Key limit exceeded (weekly limit).","code":403,"metadata":{"limit_source":"openrouter_key_limit"}}}`, "Key limit exceeded (weekly limit).", "", "403", "openrouter_key_limit"},
 		// FastAPI validation errors put an array under "detail"; there is no
 		// message to lift out, so the body itself has to reach the caller.
-		{"array detail", http.StatusUnprocessableEntity, `{"detail": [{"loc": ["body", "questions"], "msg": "field required"}]}`, `{"detail": [{"loc": ["body", "questions"], "msg": "field required"}]}`, ""},
-		{"unparseable", 529, `overloaded`, "overloaded", ""},
+		{"array detail", http.StatusUnprocessableEntity, `{"detail": [{"loc": ["body", "questions"], "msg": "field required"}]}`, `{"detail": [{"loc": ["body", "questions"], "msg": "field required"}]}`, "", "", ""},
+		{"unparseable", 529, `overloaded`, "overloaded", "", "", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -469,6 +474,8 @@ func TestHTTPErrorsBecomeHTTPError(t *testing.T) {
 			assert.Equal(t, tc.status, httpErr.StatusCode)
 			assert.Equal(t, tc.message, httpErr.Message)
 			assert.Equal(t, tc.errType, httpErr.ErrorType)
+			assert.Equal(t, tc.code, httpErr.ErrorCode)
+			assert.Equal(t, tc.limitSource, httpErr.Metadata.LimitSource)
 			assert.NotEmpty(t, httpErr.Message, "the body must never be dropped entirely")
 			assert.Equal(t, tc.body, string(httpErr.Metadata.Raw), "the raw body is kept")
 			assert.Empty(t, collect(t, stream), "a failed stream yields nothing")

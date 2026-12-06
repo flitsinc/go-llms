@@ -31,6 +31,13 @@ type HTTPErrorMetadata struct {
 	RawErrorType       string          // Upstream provider-specific error type
 	RawErrorMessage    string          // Upstream provider error message
 	RawErrorStatusCode int             // Upstream provider HTTP status code
+	// LimitSource names the gateway's own spending limit that refused the
+	// request before any upstream provider saw it, as OpenRouter reports it in
+	// metadata.limit_source: "openrouter_credits" (the account's balance),
+	// "openrouter_key_limit" (the API key's own limit), a workspace or
+	// guardrail budget, and so on. Empty when no such limit refused it, as for
+	// a moderation refusal, which shares the key limit's 403.
+	LimitSource string
 }
 
 func (e *HTTPError) Error() string {

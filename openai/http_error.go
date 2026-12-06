@@ -26,6 +26,7 @@ type openAIErrorMetadata struct {
 	ProviderName string          `json:"provider_name"`
 	ErrorType    string          `json:"error_type"`
 	ProviderCode string          `json:"provider_code"`
+	LimitSource  string          `json:"limit_source"`
 	Raw          json.RawMessage `json:"raw"`
 }
 
@@ -103,6 +104,7 @@ func parseHTTPErrorMetadata(metadata openAIErrorMetadata) llms.HTTPErrorMetadata
 	httpMetadata := llms.HTTPErrorMetadata{
 		ProviderName: metadata.ProviderName,
 		Raw:          raw,
+		LimitSource:  metadata.LimitSource,
 	}
 	populateRawErrorMetadata(raw, &httpMetadata)
 	return httpMetadata

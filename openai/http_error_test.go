@@ -119,6 +119,28 @@ func TestParseHTTPError_NormalizedErrorTypeAndProviderCode(t *testing.T) {
 	assert.True(t, httpErr.IsRequestTooLarge())
 }
 
+// OpenRouter refuses a key past its own spending limit with 403 before any
+// provider sees the request, and names that limit in metadata.limit_source. A
+// moderation refusal shares the 403 but names no limit, which is how a caller
+// tells a refusal of its key from a refusal of the request.
+func TestParseHTTPError_LimitSource(t *testing.T) {
+	keyLimit := `{"error":{"message":"Key limit exceeded (weekly limit).","code":403,"metadata":{"limit_source":"openrouter_key_limit","scope":"api_key"}}}`
+	moderation := `{"error":{"message":"This request contains prohibited content.","code":403,"metadata":{"reasons":["violence"],"flagged_input":"...","provider_name":"OpenAI","model_slug":"openai/gpt-6"}}}`
+	resp := &http.Response{StatusCode: 403, Status: "403 Forbidden"}
+
+	keyErr, ok := parseHTTPError(resp, []byte(keyLimit))
+	if !ok {
+		t.Fatal("expected the key limit body to parse")
+	}
+	moderationErr, ok := parseHTTPError(resp, []byte(moderation))
+	if !ok {
+		t.Fatal("expected the moderation body to parse")
+	}
+
+	assert.Equal(t, "openrouter_key_limit", keyErr.Metadata.LimitSource)
+	assert.Empty(t, moderationErr.Metadata.LimitSource)
+}
+
 // An explicit envelope "type" wins over metadata.error_type.
 func TestParseHTTPError_EnvelopeTypeWins(t *testing.T) {
 	body := `{"error":{"code":400,"type":"invalid_request_error","message":"Provider returned error","metadata":{"error_type":"context_length_exceeded"}}}`

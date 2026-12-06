@@ -451,6 +451,11 @@ func (m *Model) Generate(
 				Error struct {
 					Type    string `json:"type"`
 					Message string `json:"message"`
+					// A gateway serving this format, such as OpenRouter,
+					// names its own spending limit that refused the request.
+					Metadata struct {
+						LimitSource string `json:"limit_source"`
+					} `json:"metadata"`
 				} `json:"error"`
 			}
 			if jsonErr := json.Unmarshal(bodyBytes, &anthropicErr); jsonErr == nil && anthropicErr.Type == "error" {
@@ -460,6 +465,7 @@ func (m *Model) Generate(
 					Status:     resp.Status,
 					ErrorType:  anthropicErr.Error.Type,
 					Message:    anthropicErr.Error.Message,
+					Metadata:   llms.HTTPErrorMetadata{LimitSource: anthropicErr.Error.Metadata.LimitSource},
 				}}
 			}
 			// Body read okay, but JSON parsing failed or structure mismatch.
