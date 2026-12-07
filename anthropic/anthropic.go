@@ -451,6 +451,13 @@ func (m *Model) Generate(
 				Error struct {
 					Type    string `json:"type"`
 					Message string `json:"message"`
+					// OpenRouter documents error.metadata.limit_source only
+					// for its OpenAI-compatible endpoints, not for /messages.
+					// The shape is undocumented here and read in case
+					// OpenRouter sends it on this format too.
+					Metadata struct {
+						LimitSource string `json:"limit_source"`
+					} `json:"metadata"`
 				} `json:"error"`
 			}
 			if jsonErr := json.Unmarshal(bodyBytes, &anthropicErr); jsonErr == nil && anthropicErr.Type == "error" {
@@ -460,6 +467,7 @@ func (m *Model) Generate(
 					Status:     resp.Status,
 					ErrorType:  anthropicErr.Error.Type,
 					Message:    anthropicErr.Error.Message,
+					Metadata:   llms.HTTPErrorMetadata{LimitSource: anthropicErr.Error.Metadata.LimitSource},
 				}}
 			}
 			// Body read okay, but JSON parsing failed or structure mismatch.

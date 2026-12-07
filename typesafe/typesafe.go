@@ -42,6 +42,7 @@ import (
 	"github.com/metalim/jsonmap"
 
 	"github.com/flitsinc/go-llms/content"
+	"github.com/flitsinc/go-llms/internal/jsonscalar"
 	"github.com/flitsinc/go-llms/llms"
 	"github.com/flitsinc/go-llms/tools"
 )
@@ -230,15 +231,22 @@ func httpError(resp *http.Response, body []byte) error {
 	}
 	var envelope struct {
 		Error struct {
-			Type    string `json:"type"`
-			Code    string `json:"code"`
-			Message string `json:"message"`
+			Type string `json:"type"`
+			// A string from TypeSafe, the HTTP status as a number from a
+			// gateway such as OpenRouter.
+			Code    json.RawMessage `json:"code"`
+			Message string          `json:"message"`
+			// A gateway's own spending limit that refused the request.
+			Metadata struct {
+				LimitSource string `json:"limit_source"`
+			} `json:"metadata"`
 		} `json:"error"`
 	}
 	if json.Unmarshal(body, &envelope) == nil && envelope.Error.Message != "" {
 		httpErr.ErrorType = envelope.Error.Type
-		httpErr.ErrorCode = envelope.Error.Code
+		httpErr.ErrorCode = jsonscalar.String(envelope.Error.Code)
 		httpErr.Message = envelope.Error.Message
+		httpErr.Metadata.LimitSource = envelope.Error.Metadata.LimitSource
 		return httpErr
 	}
 	httpErr.Message = bodySnippet(body)
