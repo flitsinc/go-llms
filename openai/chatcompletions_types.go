@@ -248,69 +248,14 @@ func MessagesFromLLMWithOptions(m llms.Message, opts chatMessageEncodingOptions)
 
 func messagesFromLLMWithOptions(m llms.Message, opts chatMessageEncodingOptions) ([]Message, error) {
 	if m.Role == "tool" {
-		var messagesToReturn []Message
-		var primaryResultString string
-		var secondaryContent content.Content
-		var primaryCacheControl *CacheControl
-
-		var primaryResultIsJSON bool
-		if len(m.Content) > 0 {
-			firstItem := m.Content[0]
-			switch v := firstItem.(type) {
-			case *content.Text:
-				primaryResultString = v.Text
-			case *content.JSON:
-				primaryResultString = string(v.Data)
-				primaryResultIsJSON = true
-			case *content.ImageURL:
-				primaryResultString = v.URL
-			default:
-				primaryResultString = ""
-			}
-
-			if len(m.Content) > 1 {
-				secondaryStart := 1
-				if opts.cacheControlPromptHints {
-					for secondaryStart < len(m.Content) {
-						cacheHint, ok := m.Content[secondaryStart].(*content.CacheHint)
-						if !ok {
-							break
-						}
-						primaryCacheControl = cacheControlFromCacheHint(cacheHint)
-						secondaryStart++
-					}
-				}
-				secondaryContent = m.Content[secondaryStart:]
-			}
-		} else {
-			primaryResultString = ""
+		toolMessage, extraContent, err := toolResultMessagesFromLLM(m, opts)
+		if err != nil {
+			return nil, err
 		}
-
-		if m.IsError {
-			primaryResultString = errorWrappedToolOutput(primaryResultString, primaryResultIsJSON)
+		if extraContent == nil {
+			return []Message{toolMessage}, nil
 		}
-
-		primaryMessage := Message{
-			Role:       "tool",
-			Content:    ContentList{{Type: "text", Text: &primaryResultString, CacheControl: primaryCacheControl}},
-			ToolCallID: m.ToolCallID,
-		}
-		messagesToReturn = append(messagesToReturn, primaryMessage)
-
-		if len(secondaryContent) > 0 {
-			secondaryAPIContent, err := convertContentWithOptions(secondaryContent, opts)
-			if err != nil {
-				return nil, err
-			}
-			if len(secondaryAPIContent) > 0 {
-				secondaryMessage := Message{
-					Role:    "user",
-					Content: secondaryAPIContent,
-				}
-				messagesToReturn = append(messagesToReturn, secondaryMessage)
-			}
-		}
-		return messagesToReturn, nil
+		return []Message{toolMessage, *extraContent}, nil
 	}
 
 	apiRole := m.Role
@@ -591,4 +536,95 @@ func hasLongCacheHint(systemPrompt content.Content, messages []llms.Message) boo
 		}
 	}
 	return false
+}
+
+// toolResultMessagesFromLLM converts a tool result. A `tool` message carries
+// only text, so the result's first item becomes the tool message and any
+// further content (an image, a file) comes back as a separate `user` message,
+// or nil when there is none. The caller decides where that user message goes:
+// chatMessagesFromLLM holds it until the batch's last tool message.
+func toolResultMessagesFromLLM(m llms.Message, opts chatMessageEncodingOptions) (Message, *Message, error) {
+	var primaryResultString string
+	var secondaryContent content.Content
+	var primaryCacheControl *CacheControl
+	var primaryResultIsJSON bool
+	if len(m.Content) > 0 {
+		switch v := m.Content[0].(type) {
+		case *content.Text:
+			primaryResultString = v.Text
+		case *content.JSON:
+			primaryResultString = string(v.Data)
+			primaryResultIsJSON = true
+		case *content.ImageURL:
+			primaryResultString = v.URL
+		}
+
+		if len(m.Content) > 1 {
+			secondaryStart := 1
+			if opts.cacheControlPromptHints {
+				for secondaryStart < len(m.Content) {
+					cacheHint, ok := m.Content[secondaryStart].(*content.CacheHint)
+					if !ok {
+						break
+					}
+					primaryCacheControl = cacheControlFromCacheHint(cacheHint)
+					secondaryStart++
+				}
+			}
+			secondaryContent = m.Content[secondaryStart:]
+		}
+	}
+
+	if m.IsError {
+		primaryResultString = errorWrappedToolOutput(primaryResultString, primaryResultIsJSON)
+	}
+
+	toolMessage := Message{
+		Role:       "tool",
+		Content:    ContentList{{Type: "text", Text: &primaryResultString, CacheControl: primaryCacheControl}},
+		ToolCallID: m.ToolCallID,
+	}
+	if len(secondaryContent) == 0 {
+		return toolMessage, nil, nil
+	}
+	secondaryAPIContent, err := convertContentWithOptions(secondaryContent, opts)
+	if err != nil {
+		return Message{}, nil, err
+	}
+	if len(secondaryAPIContent) == 0 {
+		return toolMessage, nil, nil
+	}
+	return toolMessage, &Message{Role: "user", Content: secondaryAPIContent}, nil
+}
+
+// chatMessagesFromLLM converts a conversation. The user messages that carry a
+// tool result's extra content wait until the run of tool messages they belong
+// to ends, so one assistant turn's tool results stay together:
+// assistant(calls), tool, tool, tool, user(image). Google behind OpenRouter
+// refuses some interleaved orders with 400 invalid_request, for example tool,
+// user(image), tool, tool, and accepts the grouped order (ISS-2164).
+func chatMessagesFromLLM(messages []llms.Message, opts chatMessageEncodingOptions) ([]Message, error) {
+	var apiMessages []Message
+	var heldExtraContent []Message
+	for _, msg := range messages {
+		if msg.Role == "tool" {
+			toolMessage, extraContent, err := toolResultMessagesFromLLM(msg, opts)
+			if err != nil {
+				return nil, err
+			}
+			apiMessages = append(apiMessages, toolMessage)
+			if extraContent != nil {
+				heldExtraContent = append(heldExtraContent, *extraContent)
+			}
+			continue
+		}
+		apiMessages = append(apiMessages, heldExtraContent...)
+		heldExtraContent = nil
+		converted, err := messagesFromLLMWithOptions(msg, opts)
+		if err != nil {
+			return nil, err
+		}
+		apiMessages = append(apiMessages, converted...)
+	}
+	return append(apiMessages, heldExtraContent...), nil
 }
