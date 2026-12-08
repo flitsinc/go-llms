@@ -610,12 +610,15 @@ func chatMessagesFromLLM(messages []llms.Message, opts chatMessageEncodingOption
 			}
 			continue
 		}
-		apiMessages = appendHeldExtraContent(apiMessages, held)
-		held = nil
 		converted, err := nonToolMessagesFromLLM(msg, opts)
 		if err != nil {
 			return nil, err
 		}
+		if len(converted) == 0 {
+			continue
+		}
+		apiMessages = appendHeldExtraContent(apiMessages, held)
+		held = nil
 		apiMessages = append(apiMessages, converted...)
 	}
 	return appendHeldExtraContent(apiMessages, held), nil

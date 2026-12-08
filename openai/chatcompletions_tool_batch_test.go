@@ -62,6 +62,14 @@ func TestBuildPayload_ToolResultImagesFollowTheirBatch(t *testing.T) {
 			want: []string{"assistant:calls", "tool:a", "tool:b", "tool:c", "user:img-a"},
 		},
 		{
+			name: "empty user message between tool results is omitted",
+			messages: []llms.Message{
+				assistantCalling("a", "b", "c"),
+				toolResult("a", "img-a"), {Role: "user"}, toolResult("b", ""), toolResult("c", ""),
+			},
+			want: []string{"assistant:calls", "tool:a", "tool:b", "tool:c", "user:img-a"},
+		},
+		{
 			name: "images in two results keep their order",
 			messages: []llms.Message{
 				assistantCalling("a", "b", "c"),
