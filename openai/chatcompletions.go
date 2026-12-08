@@ -240,13 +240,27 @@ func (m *ChatCompletionsAPI) BuildPayload(
 		})
 	}
 
+	var toolAttachments []Message
 	for _, msg := range messages {
 		convertedMsgs, err := messagesFromLLMWithOptions(msg, encodingOptions)
 		if err != nil {
 			return nil, err
 		}
+		if len(convertedMsgs) == 0 {
+			continue
+		}
+		if msg.Role == "tool" {
+			// Each result starts with its tool reply. Keep the extra user messages
+			// behind all replies to the same parallel call batch.
+			apiMessages = append(apiMessages, convertedMsgs[0])
+			toolAttachments = append(toolAttachments, convertedMsgs[1:]...)
+			continue
+		}
+		apiMessages = append(apiMessages, toolAttachments...)
+		toolAttachments = toolAttachments[:0]
 		apiMessages = append(apiMessages, convertedMsgs...)
 	}
+	apiMessages = append(apiMessages, toolAttachments...)
 
 	payload := map[string]any{
 		"model":    m.model,

@@ -1410,3 +1410,39 @@ func TestChatCompletionsStream_MidStreamErrorClosesThinking(t *testing.T) {
 	require.ErrorAs(t, stream.Err(), &httpErr)
 	assert.Equal(t, 504, httpErr.StatusCode)
 }
+
+func TestBuildPayloadGroupsParallelToolResultsBeforeAttachments(t *testing.T) {
+	batch := []llms.Message{
+		{Role: "assistant", ToolCalls: []llms.ToolCall{
+			{ID: "a", Name: "captureScreenshot"},
+			{ID: "b", Name: "queryElements"},
+			{ID: "c", Name: "listModules"},
+		}},
+		{Role: "tool", ToolCallID: "a", Content: content.FromTextAndImage("screenshot", "https://example.com/screenshot.png")},
+		{Role: "tool", ToolCallID: "b", Content: content.Content{&content.Text{Text: "elements"}, &content.Text{Text: "element details"}}},
+		{Role: "tool", ToolCallID: "c", Content: content.FromText("modules")},
+	}
+	screenshot := MessagesFromLLM(batch[1])
+	elements := MessagesFromLLM(batch[2])
+	want := []Message{
+		MessagesFromLLM(batch[0])[0], screenshot[0], elements[0], MessagesFromLLM(batch[3])[0],
+		screenshot[1], elements[1],
+	}
+	check := func(t *testing.T, history []llms.Message, expected []Message) {
+		t.Helper()
+		payload, err := New("", "test").BuildPayload(nil, history, nil, nil)
+		require.NoError(t, err)
+		assert.Equal(t, expected, payload["messages"])
+	}
+	t.Run("end of history", func(t *testing.T) {
+		check(t, batch, want)
+	})
+	t.Run("omitted message between results", func(t *testing.T) {
+		history := append([]llms.Message{batch[0], batch[1], {Role: "user"}}, batch[2:]...)
+		check(t, history, want)
+	})
+	t.Run("before the next user message", func(t *testing.T) {
+		next := llms.Message{Role: "user", Content: content.FromText("continue")}
+		check(t, append(batch, next), append(want, MessagesFromLLM(next)...))
+	})
+}
