@@ -239,25 +239,17 @@ func MessagesFromLLM(m llms.Message) []Message {
 // MessagesFromLLMWithOptions converts an llms.Message to the OpenAI-compatible
 // chat message format with optional provider-specific encodings.
 func MessagesFromLLMWithOptions(m llms.Message, opts chatMessageEncodingOptions) []Message {
-	messages, err := messagesFromLLMWithOptions(m, opts)
+	messages, err := chatMessagesFromLLM([]llms.Message{m}, opts)
 	if err != nil {
 		panic(err)
 	}
 	return messages
 }
 
-func messagesFromLLMWithOptions(m llms.Message, opts chatMessageEncodingOptions) ([]Message, error) {
-	if m.Role == "tool" {
-		toolMessage, extraContent, err := toolResultMessagesFromLLM(m, opts)
-		if err != nil {
-			return nil, err
-		}
-		if extraContent == nil {
-			return []Message{toolMessage}, nil
-		}
-		return []Message{toolMessage, *extraContent}, nil
-	}
-
+// nonToolMessagesFromLLM converts a message of any role but "tool"
+// (toolResultMessagesFromLLM converts those). It returns no message when
+// nothing is left to send.
+func nonToolMessagesFromLLM(m llms.Message, opts chatMessageEncodingOptions) ([]Message, error) {
 	apiRole := m.Role
 	apiContent, err := convertContentWithOptions(m.Content, opts)
 	if err != nil {
@@ -605,7 +597,7 @@ func toolResultMessagesFromLLM(m llms.Message, opts chatMessageEncodingOptions) 
 // user(image), tool, tool, and accepts the grouped order (ISS-2164).
 func chatMessagesFromLLM(messages []llms.Message, opts chatMessageEncodingOptions) ([]Message, error) {
 	var apiMessages []Message
-	var heldExtraContent []Message
+	var held []Message
 	for _, msg := range messages {
 		if msg.Role == "tool" {
 			toolMessage, extraContent, err := toolResultMessagesFromLLM(msg, opts)
@@ -614,17 +606,34 @@ func chatMessagesFromLLM(messages []llms.Message, opts chatMessageEncodingOption
 			}
 			apiMessages = append(apiMessages, toolMessage)
 			if extraContent != nil {
-				heldExtraContent = append(heldExtraContent, *extraContent)
+				held = append(held, *extraContent)
 			}
 			continue
 		}
-		apiMessages = append(apiMessages, heldExtraContent...)
-		heldExtraContent = nil
-		converted, err := messagesFromLLMWithOptions(msg, opts)
+		apiMessages = appendHeldExtraContent(apiMessages, held)
+		held = nil
+		converted, err := nonToolMessagesFromLLM(msg, opts)
 		if err != nil {
 			return nil, err
 		}
 		apiMessages = append(apiMessages, converted...)
 	}
-	return append(apiMessages, heldExtraContent...), nil
+	return appendHeldExtraContent(apiMessages, held), nil
+}
+
+// appendHeldExtraContent appends a tool run's held extra-content messages
+// after its last tool message. A prompt cache breakpoint on that tool message
+// moves to the end of the held messages, so the cached prefix still covers the
+// whole batch, images included, as it did when they sat between the results.
+func appendHeldExtraContent(apiMessages []Message, held []Message) []Message {
+	if len(held) == 0 {
+		return apiMessages
+	}
+	lastTool := apiMessages[len(apiMessages)-1].Content
+	lastHeld := held[len(held)-1].Content
+	if breakpoint := lastTool[0].CacheControl; breakpoint != nil && lastHeld[len(lastHeld)-1].CacheControl == nil {
+		lastTool[0].CacheControl = nil
+		lastHeld[len(lastHeld)-1].CacheControl = breakpoint
+	}
+	return append(apiMessages, held...)
 }

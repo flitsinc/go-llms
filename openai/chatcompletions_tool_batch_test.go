@@ -102,3 +102,42 @@ func TestBuildPayload_ToolResultImagesFollowTheirBatch(t *testing.T) {
 		})
 	}
 }
+
+// The history's cache breakpoint sits on the batch's last tool result. Once the
+// held images follow that result, the breakpoint moves to the last of them, so
+// the cached prefix still ends after the whole batch.
+func TestBuildPayload_ToolBatchCacheBreakpointCoversHeldImages(t *testing.T) {
+	last := toolResult("c", "")
+	last.Content = append(last.Content, &content.CacheHint{})
+	payload, err := NewChatCompletionsAPI("", "test-model").WithCacheControlPromptHints().BuildPayload(nil, []llms.Message{
+		assistantCalling("a", "b", "c"),
+		toolResult("a", "img-a"), toolResult("b", "img-b"), last,
+	}, nil, nil)
+	require.NoError(t, err)
+
+	messages := payload["messages"].([]Message)
+	require.Equal(t, []string{"assistant:calls", "tool:a", "tool:b", "tool:c", "user:img-a", "user:img-b"}, encodedShape(messages))
+	for _, m := range messages[:5] {
+		for _, part := range m.Content {
+			assert.Nil(t, part.CacheControl, "only the batch's last message carries the breakpoint")
+		}
+	}
+	assert.Equal(t, &CacheControl{Type: "ephemeral"}, messages[5].Content[0].CacheControl)
+}
+
+// An error result inside a batch keeps its error wrapping and its image moves
+// after the batch like any other.
+func TestBuildPayload_ToolBatchErrorResultKeepsWrapping(t *testing.T) {
+	failed := toolResult("a", "img-a")
+	failed.IsError = true
+	payload, err := NewChatCompletionsAPI("", "test-model").BuildPayload(nil, []llms.Message{
+		assistantCalling("a", "b"),
+		failed, toolResult("b", ""),
+	}, nil, nil)
+	require.NoError(t, err)
+
+	messages := payload["messages"].([]Message)
+	require.Equal(t, []string{"assistant:calls", "tool:a", "tool:b", "user:img-a"}, encodedShape(messages))
+	single := MessagesFromLLM(failed)
+	assert.Equal(t, single[0], messages[1], "a batched error result encodes as it does alone")
+}
