@@ -240,13 +240,11 @@ func (m *ChatCompletionsAPI) BuildPayload(
 		})
 	}
 
-	for _, msg := range messages {
-		convertedMsgs, err := messagesFromLLMWithOptions(msg, encodingOptions)
-		if err != nil {
-			return nil, err
-		}
-		apiMessages = append(apiMessages, convertedMsgs...)
+	conversation, err := chatMessagesFromLLM(messages, encodingOptions)
+	if err != nil {
+		return nil, err
 	}
+	apiMessages = append(apiMessages, conversation...)
 
 	payload := map[string]any{
 		"model":    m.model,
