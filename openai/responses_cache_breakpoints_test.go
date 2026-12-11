@@ -3,8 +3,10 @@ package openai
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/flitsinc/go-llms/content"
@@ -26,22 +28,32 @@ var breakpointMessages = []llms.Message{{Role: "user", Content: content.Content{
 	&content.CacheHint{Duration: "short"},
 }}}
 
-// generateCapturingBody runs one Responses request against a local server and
-// returns the JSON body it received.
-func generateCapturingBody(t *testing.T, api *ResponsesAPI) map[string]any {
+// generateCapturingRequest runs one Responses request against a local server
+// and returns the body it received, as sent.
+func generateCapturingRequest(t *testing.T, api *ResponsesAPI, systemPrompt content.Content, messages []llms.Message) []byte {
 	t.Helper()
-	var body map[string]any
+	var body []byte
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		var err error
+		body, err = io.ReadAll(r.Body)
+		require.NoError(t, err)
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = w.Write([]byte("data: {\"type\":\"response.completed\"}\n\n"))
 	}))
 	defer ts.Close()
 
-	stream := api.WithEndpoint(ts.URL, "Test").Generate(context.Background(), breakpointSystemPrompt, breakpointMessages, nil, nil)
+	stream := api.WithEndpoint(ts.URL, "Test").Generate(context.Background(), systemPrompt, messages, nil, nil)
 	for range stream.Iter() {
 	}
 	require.NoError(t, stream.Err())
+	return body
+}
+
+// generateCapturingBody is generateCapturingRequest with the body decoded.
+func generateCapturingBody(t *testing.T, api *ResponsesAPI, systemPrompt content.Content, messages []llms.Message) map[string]any {
+	t.Helper()
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(generateCapturingRequest(t, api, systemPrompt, messages), &body))
 	return body
 }
 
@@ -56,7 +68,7 @@ const expectedBreakpointInput = `[
 ]`
 
 func TestResponsesAPI_PromptCacheBreakpointsMarkEachHint(t *testing.T) {
-	body := generateCapturingBody(t, NewResponsesAPI("", "gpt-6").WithPromptCacheBreakpoints())
+	body := generateCapturingBody(t, NewResponsesAPI("", "gpt-6").WithPromptCacheBreakpoints(), breakpointSystemPrompt, breakpointMessages)
 
 	input, err := json.Marshal(body["input"])
 	require.NoError(t, err)
@@ -70,7 +82,7 @@ func TestResponsesAPI_PromptCacheBreakpointsMarkEachHint(t *testing.T) {
 // Without the option the hints are dropped as before, because models older
 // than GPT-5.6 refuse any breakpoint.
 func TestResponsesAPI_WithoutPromptCacheBreakpointsSendsNone(t *testing.T) {
-	body := generateCapturingBody(t, NewResponsesAPI("", "gpt-5.5"))
+	body := generateCapturingBody(t, NewResponsesAPI("", "gpt-5.5"), breakpointSystemPrompt, breakpointMessages)
 
 	input, err := json.Marshal(body["input"])
 	require.NoError(t, err)
@@ -149,6 +161,113 @@ func TestResponsesAPI_PromptCacheBreakpointsKeepSystemPromptOutOfInstructions(t 
 		first, err := json.Marshal(body["input"].([]any)[0])
 		require.NoError(t, err)
 		assert.JSONEq(t, `{"type":"message","role":"system","content":[{"type":"input_text","text":"sys"}]}`, string(first))
+	}
+}
+
+// Each request of a conversation must start with the input items of the one
+// before, byte for byte. OpenAI reads from cache only a prefix it stored, and
+// judging by cache reads a breakpoint is part of the item it marks: a request
+// that cleared the system prompt's second breakpoint read only up to its first
+// (ISS-3099).
+func TestResponsesAPI_PromptCacheBreakpointsKeepEachRequestAPrefixOfTheNext(t *testing.T) {
+	hint := &content.CacheHint{Duration: "short"}
+	withHint := func(c content.Content) content.Content {
+		return append(slices.Clone(c), hint)
+	}
+	// editorRequest hints history as Builder's editor does: on the last user
+	// message and at the end of the last message, so that hint moves on with
+	// every turn.
+	editorRequest := func(history []llms.Message) []llms.Message {
+		request := slices.Clone(history)
+		for i := len(request) - 1; i >= 0; i-- {
+			if request[i].Role == "user" {
+				request[i].Content = withHint(request[i].Content)
+				break
+			}
+		}
+		last := &request[len(request)-1]
+		if _, hinted := last.Content[len(last.Content)-1].(*content.CacheHint); !hinted {
+			last.Content = withHint(last.Content)
+		}
+		return request
+	}
+
+	task := llms.Message{Role: "user", Content: content.FromText("build the widget")}
+	toolTurn := func(id string, result content.Content) []llms.Message {
+		return []llms.Message{
+			{Role: "assistant", ToolCalls: []llms.ToolCall{{ID: id, Name: "preview", Arguments: json.RawMessage(`{}`)}}},
+			{Role: "tool", ToolCallID: id, Content: result},
+		}
+	}
+	rendered := content.FromText("rendered")
+	screenshots := content.Content{&content.Text{Text: "rendered"}, &content.ImageURL{URL: "https://example.com/widget.png"}}
+	// A widget build looks at its screenshots between two text-only results.
+	beforeLook := append([]llms.Message{task}, toolTurn("call_1", rendered)...)
+	look := append(slices.Clone(beforeLook), toolTurn("call_2", screenshots)...)
+	afterLook := append(slices.Clone(look), toolTurn("call_3", rendered)...)
+	widgetBuild := [][]llms.Message{editorRequest(beforeLook), editorRequest(look), editorRequest(afterLook)}
+
+	oneSystemHint := content.Content{&content.Text{Text: "shared instructions"}, hint, &content.Text{Text: "this build's details"}}
+	twoSystemHints := content.Content{
+		&content.Text{Text: "shared instructions"}, hint,
+		&content.Text{Text: "shared components"}, hint,
+		&content.Text{Text: "this build's details"},
+	}
+
+	// marked lists the blocks of input that carry a breakpoint, by text or
+	// image URL.
+	marked := func(t *testing.T, input []json.RawMessage) []string {
+		var blocks []string
+		for _, raw := range input {
+			var item struct {
+				Content []struct {
+					Text                  string          `json:"text"`
+					ImageURL              string          `json:"image_url"`
+					PromptCacheBreakpoint json.RawMessage `json:"prompt_cache_breakpoint"`
+				} `json:"content"`
+			}
+			require.NoError(t, json.Unmarshal(raw, &item))
+			for _, block := range item.Content {
+				if block.PromptCacheBreakpoint != nil {
+					blocks = append(blocks, block.Text+block.ImageURL)
+				}
+			}
+		}
+		return blocks
+	}
+
+	for _, tc := range []struct {
+		name         string
+		systemPrompt content.Content
+		requests     [][]llms.Message
+		// wantMarked is what each request marks, so that a layout wrong the
+		// same way on every request fails too.
+		wantMarked []string
+	}{
+		// A tool result's hint marks nothing on its images either, so they
+		// keep their bytes when the hint moves on.
+		{"tool result images below the cap", oneSystemHint, widgetBuild,
+			[]string{"shared instructions", "build the widget"}},
+		// Nor do they take a fourth breakpoint that pushes one out of the
+		// system prompt.
+		{"tool result images at the cap", twoSystemHints, widgetBuild,
+			[]string{"shared instructions", "shared components", "build the widget"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var previous []json.RawMessage
+			for i, messages := range tc.requests {
+				var body struct {
+					Input []json.RawMessage `json:"input"`
+				}
+				require.NoError(t, json.Unmarshal(generateCapturingRequest(t, NewResponsesAPI("", "gpt-6").WithPromptCacheBreakpoints(), tc.systemPrompt, messages), &body))
+				assert.Equal(t, tc.wantMarked, marked(t, body.Input), "request %d", i+1)
+				require.GreaterOrEqual(t, len(body.Input), len(previous))
+				for j := range previous {
+					assert.Equal(t, string(previous[j]), string(body.Input[j]), "request %d changed input item %d", i+1, j)
+				}
+				previous = body.Input
+			}
+		})
 	}
 }
 

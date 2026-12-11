@@ -160,8 +160,8 @@ func (m *ResponsesAPI) WithPromptCacheKey(key string) *ResponsesAPI {
 // instructions cannot carry a breakpoint and, from GPT-6.2 on, are rendered
 // after the input and never cached. A request keeps at most
 // maxPromptCacheBreakpoints (see limitPromptCacheBreakpoints). A hint in a
-// tool result or an assistant message marks nothing: OpenAI's own breakpoint
-// covers the latest tool response.
+// tool result, on any of its blocks, or in an assistant message marks
+// nothing: OpenAI's own breakpoint covers the latest tool response.
 //
 // Only GPT-5.6 and newer accept breakpoints; older models refuse the request
 // with "prompt_cache_breakpoint is not supported on this model".
@@ -647,7 +647,16 @@ func convertMessageToInput(msg llms.Message, conversion inputConversion) ([]Resp
 		}
 
 		if len(msg.Content) > 1 {
-			secondaryContent, err := conversion.inputContent(msg.Content[1:])
+			// The result's other blocks (images, files) go in a user
+			// message before its output. Its hint marks nothing there, as
+			// on the output itself: a hint at the end of the latest result
+			// moves on as the conversation grows, and a breakpoint left
+			// behind here would change this message and the cache after it
+			// (ISS-3099). OpenAI's own breakpoint covers the result while
+			// it is the request's latest input.
+			secondaryConversion := conversion
+			secondaryConversion.cacheBreakpoints = false
+			secondaryContent, err := secondaryConversion.inputContent(msg.Content[1:])
 			if err != nil {
 				return nil, err
 			}
