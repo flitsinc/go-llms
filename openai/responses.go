@@ -158,10 +158,12 @@ func (m *ResponsesAPI) WithPromptCacheKey(key string) *ResponsesAPI {
 //
 // The system prompt always goes in a system input item, because top-level
 // instructions cannot carry a breakpoint and, from GPT-6.2 on, are rendered
-// after the input and never cached. A request keeps at most
-// maxPromptCacheBreakpoints (see limitPromptCacheBreakpoints). A hint in a
-// tool result, on any of its blocks, or in an assistant message marks
-// nothing: OpenAI's own breakpoint covers the latest tool response.
+// after the input and never cached. A request keeps its first three
+// breakpoints (OpenAI writes at most four cache entries and its own
+// breakpoint takes one); later hints mark nothing, so put the hints that end
+// the most widely shared prefixes first. A hint in a tool result, on any of
+// its blocks, or in an assistant message marks nothing: OpenAI's own
+// breakpoint covers the latest tool response.
 //
 // Only GPT-5.6 and newer accept breakpoints; older models refuse the request
 // with "prompt_cache_breakpoint is not supported on this model".
@@ -760,10 +762,21 @@ func withPromptCacheBreakpoint(block InputContent, hint *content.CacheHint) Inpu
 // with five, the first two wrote nothing).
 const maxPromptCacheBreakpoints = 3
 
-// limitPromptCacheBreakpoints keeps the first breakpoint in input and the last
-// maxPromptCacheBreakpoints-1, and clears the rest. The first usually ends the
-// system prompt that other conversations share, the last ones the
-// conversation so far; left to OpenAI, the first would be skipped.
+// limitPromptCacheBreakpoints keeps the first maxPromptCacheBreakpoints
+// breakpoints in input and clears the rest. Clearing a breakpoint that the
+// previous request carried changes its item, and the cache read stops at the
+// breakpoint before it. That is inferred from cache reads, not documented by
+// OpenAI: in Builder's user simulation run 48 (ISS-3099), requests whose
+// system prompt lost its second breakpoint read only up to its first. As long
+// as a caller's hints only accumulate, the first ones never change, so each
+// request stays a prefix of the next. Left to OpenAI, the earliest would be
+// skipped instead.
+//
+// Past the cap the newest breakpoint goes even when it is the only one after
+// the first three. A request that ends in per-request content after its last
+// hint then writes no cache entry the next request can read for the
+// conversation before that content; a caller that needs one must stay within
+// the cap.
 func limitPromptCacheBreakpoints(input []ResponseInput) {
 	type position struct{ item, block int }
 	var marked []position
@@ -781,7 +794,7 @@ func limitPromptCacheBreakpoints(input []ResponseInput) {
 	if len(marked) <= maxPromptCacheBreakpoints {
 		return
 	}
-	for _, p := range marked[1 : len(marked)-(maxPromptCacheBreakpoints-1)] {
+	for _, p := range marked[maxPromptCacheBreakpoints:] {
 		// The content may be shared with a cloned system prompt input that
 		// a later request reuses, so it is copied before the change.
 		msg := input[p.item].(InputMessage)

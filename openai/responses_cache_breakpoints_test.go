@@ -191,6 +191,17 @@ func TestResponsesAPI_PromptCacheBreakpointsKeepEachRequestAPrefixOfTheNext(t *t
 		}
 		return request
 	}
+	// everyUserMessageRequest hints each user message, so each turn adds a
+	// breakpoint.
+	everyUserMessageRequest := func(history []llms.Message) []llms.Message {
+		request := slices.Clone(history)
+		for i := range request {
+			if request[i].Role == "user" {
+				request[i].Content = withHint(request[i].Content)
+			}
+		}
+		return request
+	}
 
 	task := llms.Message{Role: "user", Content: content.FromText("build the widget")}
 	toolTurn := func(id string, result content.Content) []llms.Message {
@@ -206,6 +217,11 @@ func TestResponsesAPI_PromptCacheBreakpointsKeepEachRequestAPrefixOfTheNext(t *t
 	look := append(slices.Clone(beforeLook), toolTurn("call_2", screenshots)...)
 	afterLook := append(slices.Clone(look), toolTurn("call_3", rendered)...)
 	widgetBuild := [][]llms.Message{editorRequest(beforeLook), editorRequest(look), editorRequest(afterLook)}
+
+	reply := llms.Message{Role: "assistant", Content: content.FromText("done")}
+	firstChange := append([]llms.Message{task}, reply, llms.Message{Role: "user", Content: content.FromText("make it blue")})
+	secondChange := append(slices.Clone(firstChange), reply, llms.Message{Role: "user", Content: content.FromText("and larger")})
+	chat := [][]llms.Message{everyUserMessageRequest([]llms.Message{task}), everyUserMessageRequest(firstChange), everyUserMessageRequest(secondChange)}
 
 	oneSystemHint := content.Content{&content.Text{Text: "shared instructions"}, hint, &content.Text{Text: "this build's details"}}
 	twoSystemHints := content.Content{
@@ -252,6 +268,10 @@ func TestResponsesAPI_PromptCacheBreakpointsKeepEachRequestAPrefixOfTheNext(t *t
 		// system prompt.
 		{"tool result images at the cap", twoSystemHints, widgetBuild,
 			[]string{"shared instructions", "shared components", "build the widget"}},
+		// Past the cap the request's newest breakpoint goes, which no earlier
+		// request carried.
+		{"a breakpoint past the cap", twoSystemHints, chat,
+			[]string{"shared instructions", "shared components", "build the widget"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var previous []json.RawMessage
@@ -271,33 +291,52 @@ func TestResponsesAPI_PromptCacheBreakpointsKeepEachRequestAPrefixOfTheNext(t *t
 	}
 }
 
-// Past maxPromptCacheBreakpoints a request keeps the first breakpoint (the
-// shared system prompt) and the latest ones. OpenAI would skip the earliest.
-func TestLimitPromptCacheBreakpoints_KeepsFirstAndLatest(t *testing.T) {
+// Past maxPromptCacheBreakpoints a request keeps its first breakpoints and
+// clears the newest. While a caller's hints only accumulate, an earlier
+// request of the conversation carried the first ones, so clearing one would
+// change its item; the newest are new in this request. OpenAI would skip the
+// earliest instead.
+func TestLimitPromptCacheBreakpoints_KeepsTheFirst(t *testing.T) {
 	hint := &content.CacheHint{Duration: "short"}
 	conversion := inputConversion{cacheBreakpoints: true}
-	_, input, err := conversion.systemPromptInput(content.Content{
-		&content.Text{Text: "s1"}, hint, &content.Text{Text: "s2"}, hint,
-	})
-	require.NoError(t, err)
-	systemContent := input[0].(InputMessage).Content
-	for _, text := range []string{"u1", "u2", "u3"} {
-		items, err := convertMessageToInput(llms.Message{Role: "user", Content: content.Content{&content.Text{Text: text}, hint}}, conversion)
-		require.NoError(t, err)
-		input = append(input, items...)
-	}
-
-	limitPromptCacheBreakpoints(input)
-
-	var kept []string
-	for _, item := range input {
-		for _, block := range item.(InputMessage).Content {
-			if text := block.(InputText); text.PromptCacheBreakpoint != nil {
-				kept = append(kept, text.Text)
+	for _, tc := range []struct {
+		name               string
+		system, user, want []string
+	}{
+		{"conversation past the cap", []string{"s1", "s2"}, []string{"u1", "u2", "u3"}, []string{"s1", "s2", "u1"}},
+		// This case clears a breakpoint in the system prompt, so it is the
+		// one that checks its own input is copied before the change.
+		{"system prompt past the cap", []string{"s1", "s2", "s3", "s4"}, []string{"u1"}, []string{"s1", "s2", "s3"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var systemPrompt content.Content
+			for _, text := range tc.system {
+				systemPrompt = append(systemPrompt, &content.Text{Text: text}, hint)
 			}
-		}
+			_, input, err := conversion.systemPromptInput(systemPrompt)
+			require.NoError(t, err)
+			systemContent := input[0].(InputMessage).Content
+			for _, text := range tc.user {
+				items, err := convertMessageToInput(llms.Message{Role: "user", Content: content.Content{&content.Text{Text: text}, hint}}, conversion)
+				require.NoError(t, err)
+				input = append(input, items...)
+			}
+
+			limitPromptCacheBreakpoints(input)
+
+			var kept []string
+			for _, item := range input {
+				for _, block := range item.(InputMessage).Content {
+					if text := block.(InputText); text.PromptCacheBreakpoint != nil {
+						kept = append(kept, text.Text)
+					}
+				}
+			}
+			assert.Equal(t, tc.want, kept)
+			for _, block := range systemContent {
+				assert.NotNil(t, block.(InputText).PromptCacheBreakpoint,
+					"the system prompt's own input, which a WebSocket retry reuses, keeps its breakpoints")
+			}
+		})
 	}
-	assert.Equal(t, []string{"s1", "u2", "u3"}, kept)
-	assert.NotNil(t, systemContent[1].(InputText).PromptCacheBreakpoint,
-		"the system prompt's own input, which a WebSocket retry reuses, keeps its breakpoints")
 }
