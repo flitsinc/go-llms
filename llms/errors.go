@@ -108,6 +108,8 @@ func isRequestTooLargeMessage(msg string) bool {
 // It matches:
 //   - OpenAI's "invalid_encrypted_content" code, for a checkpoint or reasoning
 //     content it cannot decrypt (directly or relayed by a gateway);
+//   - Vertex AI's "invalid_reasoning_replay" code, when a stateless Responses
+//     endpoint rejects a replayed reasoning item;
 //   - OpenAI's answer to a replayed item ID it cannot find: HTTP 404, an
 //     "invalid_request_error" pointing at the "input" parameter;
 //   - Anthropic's refusal of a compaction block (see compactionBlockRejected).
@@ -117,6 +119,9 @@ func isRequestTooLargeMessage(msg string) bool {
 // that request.
 func (e *HTTPError) IsReplayRejected() bool {
 	if e.ErrorCode == "invalid_encrypted_content" || e.Metadata.RawErrorCode == "invalid_encrypted_content" {
+		return true
+	}
+	if e.ErrorCode == "invalid_reasoning_replay" || e.Metadata.RawErrorCode == "invalid_reasoning_replay" {
 		return true
 	}
 	if e.StatusCode == 404 && e.ErrorType == "invalid_request_error" && e.Param == "input" {

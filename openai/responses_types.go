@@ -790,7 +790,7 @@ type MCPToolChoice struct {
 
 // ReasoningConfig represents reasoning configuration
 type ReasoningConfig struct {
-	Effort          string  `json:"effort,omitempty"`           // "low", "medium", "high", "xhigh"
+	Effort          string  `json:"effort,omitempty"`           // "none", "minimal", "low", "medium", "high", "xhigh", "max"
 	Summary         *string `json:"summary,omitempty"`          // "auto", "concise", "detailed"
 	GenerateSummary *string `json:"generate_summary,omitempty"` // deprecated
 }

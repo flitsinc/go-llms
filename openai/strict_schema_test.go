@@ -441,3 +441,88 @@ func TestChatCompletionsPayloadWithStrictToolsPadsFunctionTools(t *testing.T) {
 	assert.JSONEq(t, optionalFieldSchemaPadded, schemaJSON(t, function["parameters"]))
 	assert.Equal(t, map[string]any{"type": "custom", "name": "note", "description": "Write a note", "format": map[string]any{"type": "text"}}, toolsArr[1])
 }
+
+// WithStrictTools(false) on ResponsesAPI sends function tools with strict: false
+// and unpadded schemas (including open-object schemas like additionalProperties: {}
+// that strict padding would rewrite to false), while leaving structured output
+// schemas strict.
+func TestResponsesPayloadWithStrictToolsFalseLeavesFunctionToolsUnpadded(t *testing.T) {
+	openObjectSchema := `{
+		"type": "object",
+		"properties": {
+			"name": {"type": "string"},
+			"meta": {"type": "object", "additionalProperties": {}},
+			"extra": {"type": "object", "additionalProperties": true}
+		},
+		"required": ["name"]
+	}`
+	functionSchema := tools.FunctionSchema{Name: "task", Description: "Start a task", Parameters: decodeValueSchema(t, openObjectSchema)}
+	toolbox := tools.Box(
+		tools.External("Task", &functionSchema, func(r tools.Runner, params json.RawMessage) tools.Result {
+			return tools.SuccessFromString("ok")
+		}),
+		tools.FuncGrammar(tools.Text(), "Note", "Write a note", "note", func(r tools.Runner, input string) tools.Result {
+			return tools.SuccessFromString("ok")
+		}),
+	)
+	outputSchema := decodeValueSchema(t, optionalFieldSchema)
+	directStrictSchema := decodeValueSchema(t, optionalFieldSchema)
+	directStrictTool := FunctionTool{Type: "function", Name: "direct_strict", Parameters: &directStrictSchema, Strict: true}
+
+	for _, name := range []string{"sse", "websocket"} {
+		t.Run(name, func(t *testing.T) {
+			var payload map[string]any
+			var err error
+			if name == "sse" {
+				api := NewResponsesAPI("", "muse-ember-1.0").WithStrictTools(false).WithTool(directStrictTool)
+				payload, err = api.buildResponsesPayload(nil, "", toolbox, &outputSchema)
+			} else {
+				api := NewWebSocketResponsesAPI("", "muse-ember-1.0").WithStrictTools(false).WithTool(directStrictTool)
+				payload, err = api.buildResponsesPayload(nil, "", toolbox, &outputSchema)
+			}
+			require.NoError(t, err)
+
+			toolsArr := payloadField(t, payload["tools"]).([]any)
+			require.Len(t, toolsArr, 3)
+
+			// Direct WithTool(FunctionTool{Strict: true}) stays strict and padded.
+			directFn := toolsArr[0].(map[string]any)
+			assert.Equal(t, "direct_strict", directFn["name"])
+			assert.Equal(t, true, directFn["strict"])
+			assert.JSONEq(t, optionalFieldSchemaPadded, schemaJSON(t, directFn["parameters"]))
+
+			// Toolbox function tool respects WithStrictTools(false) and stays unpadded.
+			fn := toolsArr[1].(map[string]any)
+			assert.Equal(t, "task", fn["name"])
+			assert.Equal(t, false, fn["strict"])
+			assert.JSONEq(t, openObjectSchema, schemaJSON(t, fn["parameters"]))
+
+			// Custom grammar tool is unaffected.
+			assert.Equal(t, map[string]any{"type": "custom", "name": "note", "description": "Write a note", "format": map[string]any{"type": "text"}}, toolsArr[2])
+
+			format := payloadField(t, payload["text"]).(map[string]any)["format"].(map[string]any)
+			assert.Equal(t, true, format["strict"])
+			assert.JSONEq(t, optionalFieldSchemaPadded, schemaJSON(t, format["schema"]))
+		})
+	}
+
+	// Contrast with default strictTools=true on BOTH SSE and WebSocket:
+	// strict is true and additionalProperties: {} becomes false.
+	for _, name := range []string{"sse_default", "websocket_default"} {
+		t.Run(name, func(t *testing.T) {
+			var defaultPayload map[string]any
+			var err error
+			if name == "sse_default" {
+				defaultPayload, err = NewResponsesAPI("", "gpt-5").buildResponsesPayload(nil, "", toolbox, nil)
+			} else {
+				defaultPayload, err = NewWebSocketResponsesAPI("", "gpt-5").buildResponsesPayload(nil, "", toolbox, nil)
+			}
+			require.NoError(t, err)
+			defaultFn := payloadField(t, defaultPayload["tools"]).([]any)[0].(map[string]any)
+			assert.Equal(t, true, defaultFn["strict"])
+			defaultProps := defaultFn["parameters"].(map[string]any)["properties"].(map[string]any)
+			metaBranch := defaultProps["meta"].(map[string]any)["anyOf"].([]any)[0].(map[string]any)
+			assert.Equal(t, false, metaBranch["additionalProperties"])
+		})
+	}
+}

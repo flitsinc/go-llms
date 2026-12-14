@@ -961,3 +961,13 @@ func TestChatCompletions_ReplaysResponsesReasoningFormat(t *testing.T) {
 	assert.Equal(t, "gAAAAenc", detail.Data)
 	assert.Equal(t, "openai-responses-v1", detail.Format)
 }
+
+// Test helpers used by single-message unit tests in this package.
+func newInputConversion(messages []llms.Message, endpoint string) inputConversion {
+	cfg := newResponsesConfig("gpt-5")
+	return cfg.newInputConversion(messages, endpoint)
+}
+
+func convertMessageToInput(msg llms.Message, conversion inputConversion) ([]ResponseInput, error) {
+	return conversion.convertMessages([]llms.Message{msg})
+}

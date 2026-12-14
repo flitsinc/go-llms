@@ -49,6 +49,43 @@ func wsEndpoint(server *httptest.Server) string {
 	return "ws" + strings.TrimPrefix(server.URL, "http")
 }
 
+// captureWSRequestServer accepts one WebSocket response.create envelope, sends
+// the decoded body on the returned channel, and completes the response.
+func captureWSRequestServer(t *testing.T) (*httptest.Server, <-chan map[string]any) {
+	t.Helper()
+	requests := make(chan map[string]any, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Errorf("websocket accept error: %v", err)
+			return
+		}
+		defer conn.CloseNow()
+
+		_, raw, err := conn.Read(r.Context())
+		if err != nil {
+			t.Errorf("websocket read error: %v", err)
+			return
+		}
+		var body map[string]any
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Errorf("websocket json error: %v", err)
+			return
+		}
+		requests <- body
+
+		for _, ev := range []string{
+			`{"type":"response.created","response":{"id":"resp_ws_1"}}`,
+			`{"type":"response.completed","response":{"id":"resp_ws_1"}}`,
+		} {
+			if err := conn.Write(r.Context(), websocket.MessageText, []byte(ev)); err != nil {
+				return
+			}
+		}
+	}))
+	return server, requests
+}
+
 func TestWebSocketStream_BasicText(t *testing.T) {
 	events := []string{
 		`{"type":"response.created","response":{"id":"resp_1"}}`,
