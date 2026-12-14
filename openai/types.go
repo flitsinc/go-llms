@@ -39,7 +39,10 @@ const (
 	EffortMedium  Effort = "medium"
 	EffortHigh    Effort = "high"
 	EffortXHigh   Effort = "xhigh"
-	EffortMax     Effort = "max"
+	// EffortMax is the highest reasoning tier on third-party OpenAI-compatible
+	// endpoints that expose it (such as Meta Muse on Vertex AI). OpenAI's own
+	// models cap at EffortXHigh and return a 400 on "max".
+	EffortMax Effort = "max"
 )
 
 type Verbosity string

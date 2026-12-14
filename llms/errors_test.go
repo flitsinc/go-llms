@@ -335,6 +335,24 @@ func TestIsReplayRejected_Reasoning(t *testing.T) {
 			want: true,
 		},
 		{
+			name: "Vertex AI rejects a replayed reasoning item",
+			err: HTTPError{
+				StatusCode: 400,
+				ErrorCode:  "invalid_reasoning_replay",
+				ErrorType:  "invalid_request_error",
+				Message:    "Reasoning input must contain only encrypted_content.",
+			},
+			want: true,
+		},
+		{
+			name: "Vertex AI invalid_reasoning_replay via gateway",
+			err: HTTPError{
+				StatusCode: 400,
+				Metadata:   HTTPErrorMetadata{RawErrorCode: "invalid_reasoning_replay"},
+			},
+			want: true,
+		},
+		{
 			name: "Anthropic rejected a compaction block",
 			err: HTTPError{
 				StatusCode: 400,

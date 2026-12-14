@@ -42,17 +42,10 @@ type WebSocketResponsesAPI struct {
 // first Generate() call. Call Close() when done.
 func NewWebSocketResponsesAPI(accessToken, model string) *WebSocketResponsesAPI {
 	return &WebSocketResponsesAPI{
-		responsesConfig: responsesConfig{
-			model:             model,
-			temperature:       1.0,
-			parallelToolCalls: true,
-			store:             true,
-			strictTools:       true,
-			truncation:        "disabled",
-		},
-		accessToken: accessToken,
-		endpoint:    "wss://api.openai.com/v1/responses",
-		company:     "OpenAI",
+		responsesConfig: newResponsesConfig(model),
+		accessToken:     accessToken,
+		endpoint:        "wss://api.openai.com/v1/responses",
+		company:         "OpenAI",
 	}
 }
 
@@ -154,11 +147,19 @@ func (m *WebSocketResponsesAPI) WithParallelToolCalls(parallel bool) *WebSocketR
 	return m
 }
 
-// WithStrictTools controls whether function tools are sent with strict: true
-// and OpenAI strict-mode schema padding (default true, unlike
+// WithStrictTools controls whether toolbox function tools are sent with
+// strict: true and OpenAI strict-mode schema padding (default true, unlike
 // ChatCompletionsAPI.WithStrictTools which opts in from a default of false).
+// Tools added directly via WithTool keep whatever Strict value the caller set.
 func (m *WebSocketResponsesAPI) WithStrictTools(strict bool) *WebSocketResponsesAPI {
 	m.strictTools = strict
+	return m
+}
+
+// WithEncryptedReasoningOnly restricts reasoning replay to thoughts carrying
+// encrypted content from this endpoint (see ResponsesAPI.WithEncryptedReasoningOnly).
+func (m *WebSocketResponsesAPI) WithEncryptedReasoningOnly() *WebSocketResponsesAPI {
+	m.encryptedReasoningOnly = true
 	return m
 }
 
@@ -371,7 +372,7 @@ func (m *WebSocketResponsesAPI) Generate(
 	// previousResponseID when it is set.
 	request := func(msgs []llms.Message, previousResponseID string) ([]byte, error) {
 		input := slices.Clone(systemInputs)
-		msgInputs, err := convertMessagesToInput(msgs, conversion)
+		msgInputs, err := conversion.convertMessages(msgs)
 		if err != nil {
 			return nil, fmt.Errorf("websocket: %w", err)
 		}
@@ -507,149 +508,4 @@ func (m *WebSocketResponsesAPI) ensureConnected(ctx context.Context) error {
 	}
 	m.conn = conn
 	return nil
-}
-
-// buildResponsesToolsArray converts a toolbox and special tools into the
-// JSON-serializable tool array used by the Responses API. Shared by both
-// the SSE and WebSocket providers.
-func buildResponsesToolsArray(specialTools []ResponseTool, toolbox *tools.Toolbox, strictTools bool) ([]any, error) {
-	var toolsArr []any
-	for _, t := range specialTools {
-		toolsArr = append(toolsArr, t)
-	}
-	if toolbox == nil {
-		return toolsArr, nil
-	}
-	for _, t := range toolbox.All() {
-		switch g := t.Grammar().(type) {
-		case tools.JSONGrammar:
-			if schema := g.Schema(); schema != nil {
-				toolsArr = append(toolsArr, FunctionTool{
-					Type:        "function",
-					Name:        schema.Name,
-					Description: schema.Description,
-					Parameters:  &schema.Parameters,
-					Strict:      strictTools,
-				})
-			}
-		case tools.TextGrammar:
-			toolsArr = append(toolsArr, map[string]any{
-				"type":        "custom",
-				"name":        t.FuncName(),
-				"description": t.Description(),
-				"format":      map[string]any{"type": "text"},
-			})
-		case tools.LarkGrammar:
-			toolsArr = append(toolsArr, map[string]any{
-				"type":        "custom",
-				"name":        t.FuncName(),
-				"description": t.Description(),
-				"format": map[string]any{
-					"type":       "grammar",
-					"definition": g.Definition,
-					"syntax":     "lark",
-				},
-			})
-		case tools.RegexGrammar:
-			toolsArr = append(toolsArr, map[string]any{
-				"type":        "custom",
-				"name":        t.FuncName(),
-				"description": t.Description(),
-				"format": map[string]any{
-					"type":       "grammar",
-					"definition": g.Definition,
-					"syntax":     "regex",
-				},
-			})
-		default:
-			return nil, fmt.Errorf("openai responses: unsupported tool grammar type %T", g)
-		}
-	}
-	return toolsArr, nil
-}
-
-// buildToolChoice converts a tools.Choice into the appropriate tool_choice
-// value for the Responses API.
-func buildToolChoice(choice tools.Choice, toolsArr []any) (any, error) {
-	switch choice.Mode {
-	case tools.ChoiceAllowOnly:
-		if len(choice.AllowedTools) == 0 {
-			return "none", nil
-		}
-		if !anyToolExists(choice.AllowedTools, toolsArr) {
-			return nil, fmt.Errorf("openai responses: no allowed tools found in toolbox")
-		}
-		var entries []any
-		for _, n := range choice.AllowedTools {
-			entries = append(entries, map[string]any{"type": declaredToolType(n, toolsArr), "name": n})
-		}
-		return AllowedToolsToolChoice{Type: "allowed_tools", Mode: "auto", Tools: entries}, nil
-
-	case tools.ChoiceRequireOneOf:
-		switch len(choice.AllowedTools) {
-		case 0:
-			return "none", nil
-		case 1:
-			name := choice.AllowedTools[0]
-			if !anyToolExists([]string{name}, toolsArr) {
-				return nil, fmt.Errorf("openai responses: required tool %q not found in toolbox", name)
-			}
-			return map[string]any{"type": declaredToolType(name, toolsArr), "name": name}, nil
-		default:
-			if !anyToolExists(choice.AllowedTools, toolsArr) {
-				return nil, fmt.Errorf("openai responses: none of the required tools are present in toolbox")
-			}
-			var entries []any
-			for _, n := range choice.AllowedTools {
-				entries = append(entries, map[string]any{"type": declaredToolType(n, toolsArr), "name": n})
-			}
-			return AllowedToolsToolChoice{Type: "allowed_tools", Mode: "required", Tools: entries}, nil
-		}
-
-	default:
-		return "auto", nil
-	}
-}
-
-// declaredToolType resolves the wire type a named tool is declared with in
-// toolsArr, so a forced or allow-listed tool_choice references custom
-// (grammar/text) tools as {"type":"custom"} instead of mislabeling them as
-// functions, which the API rejects. Unknown names default to "function",
-// matching the previous behavior for hosted/special tools.
-func declaredToolType(name string, toolsArr []any) string {
-	for _, it := range toolsArr {
-		switch v := it.(type) {
-		case FunctionTool:
-			if v.Name == name {
-				return "function"
-			}
-		case map[string]any:
-			if n, ok := v["name"].(string); ok && n == name {
-				if typ, ok := v["type"].(string); ok && typ != "" {
-					return typ
-				}
-			}
-		}
-	}
-	return "function"
-}
-
-// anyToolExists checks whether at least one of the named tools exists in
-// toolsArr.
-func anyToolExists(names []string, toolsArr []any) bool {
-	for _, n := range names {
-		for _, it := range toolsArr {
-			switch v := it.(type) {
-			case FunctionTool:
-				if v.Name == n {
-					return true
-				}
-			case map[string]any:
-				if name, ok := v["name"].(string); ok && name == n {
-					return true
-				}
-			}
-		}
-	}
-	return false
 }

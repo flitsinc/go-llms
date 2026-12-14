@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/flitsinc/go-llms/content"
@@ -27,10 +28,21 @@ func responsesShape(items []ResponseInput) []string {
 			shape = append(shape, "custom_out:"+v.CallID)
 		case InputMessage:
 			if len(v.Content) > 0 {
-				if img, ok := v.Content[0].(InputImage); ok {
-					shape = append(shape, v.Role+":"+img.ImageURL)
-					continue
+				parts := make([]string, 0, len(v.Content))
+				for _, p := range v.Content {
+					switch part := p.(type) {
+					case InputImage:
+						parts = append(parts, part.ImageURL)
+					case InputText:
+						parts = append(parts, "text:"+part.Text)
+					case InputFile:
+						parts = append(parts, "file:"+part.Filename)
+					default:
+						parts = append(parts, "part")
+					}
 				}
+				shape = append(shape, v.Role+":"+strings.Join(parts, "+"))
+				continue
 			}
 			shape = append(shape, v.Role)
 		case Reasoning:
@@ -48,7 +60,7 @@ func responsesShape(items []ResponseInput) []string {
 	return shape
 }
 
-func TestConvertMessagesToInput_ToolResultImagesFollowTheirBatch(t *testing.T) {
+func TestConvertMessages_ToolResultImagesFollowTheirBatch(t *testing.T) {
 	testCases := []struct {
 		name     string
 		messages []llms.Message
@@ -82,7 +94,7 @@ func TestConvertMessagesToInput_ToolResultImagesFollowTheirBatch(t *testing.T) {
 			want: []string{
 				"fc:a", "fc:b", "fc_out:a", "fc_out:b", "user:img-a",
 				"fc:c", "fc:d", "fc_out:c", "fc_out:d", "user:img-d",
-				"user",
+				"user:text:next",
 			},
 		},
 		{
@@ -118,46 +130,84 @@ func TestConvertMessagesToInput_ToolResultImagesFollowTheirBatch(t *testing.T) {
 			},
 			want: []string{"custom_fc:c1", "fc:f2", "custom_out:c1", "fc_out:f2", "user:img-c1"},
 		},
+		{
+			name: "error tool result with image stays grouped with its batch",
+			messages: []llms.Message{
+				assistantCalling("a", "b"),
+				{
+					Role:       "tool",
+					ToolCallID: "a",
+					IsError:    true,
+					Content: content.Content{
+						&content.Text{Text: "failed"},
+						&content.ImageURL{URL: "img-err"},
+					},
+				},
+				toolResult("b", ""),
+			},
+			want: []string{"fc:a", "fc:b", "fc_out:a", "fc_out:b", "user:img-err"},
+		},
+		{
+			name: "multi-item secondary tool content stays ordered in one user message after batch",
+			messages: []llms.Message{
+				assistantCalling("a", "b"),
+				{
+					Role:       "tool",
+					ToolCallID: "a",
+					Content: content.Content{
+						&content.Text{Text: "ok"},
+						&content.ImageURL{URL: "img-1"},
+						&content.Text{Text: "caption"},
+						&content.DocumentURL{URL: "https://example.com/spec.pdf"},
+					},
+				},
+				toolResult("b", ""),
+			},
+			want: []string{"fc:a", "fc:b", "fc_out:a", "fc_out:b", "user:img-1+text:caption+file:document.pdf"},
+		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			items, err := convertMessagesToInput(tc.messages, newInputConversion(tc.messages, "https://aiplatform.googleapis.com/v1/responses"))
+			api := NewResponsesAPI("", "muse-ember-1.0").WithEndpoint("https://aiplatform.googleapis.com/v1/responses", "Vertex")
+			items, err := api.newInputConversion(tc.messages, api.endpoint).convertMessages(tc.messages)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, responsesShape(items))
 		})
 	}
 }
 
-func TestResponsesAPI_StatelessDropsNonReplayableReasoning(t *testing.T) {
-	const vertexEndpoint = "https://aiplatform.googleapis.com/v1/projects/p/locations/global/publishers/meta/v1/responses"
-	sameOrigin := map[string]string{
-		reasoningFormatKey:   responsesReasoningFormat,
-		reasoningEndpointKey: "aiplatform.googleapis.com",
-	}
-	otherOrigin := map[string]string{
-		reasoningFormatKey:   responsesReasoningFormat,
-		reasoningEndpointKey: "api.openai.com",
-	}
-
+func TestResponsesAPI_GenerateToolBatchOrderEndToEnd(t *testing.T) {
 	messages := []llms.Message{
-		{Role: "user", Content: content.FromText("hi")},
-		{
-			Role: "assistant",
-			Content: content.Content{
-				&content.Thought{ID: "rs_from_openrouter", Encrypted: "enc-or"},
-				&content.Thought{ID: "rs_from_openai", Encrypted: "enc-oai", Metadata: otherOrigin},
-				&content.Thought{ID: "rs_from_vertex", Encrypted: "enc-vtx", Metadata: sameOrigin},
-				&content.Text{Text: "hello"},
-			},
-		},
+		{Role: "user", Content: content.FromText("check both")},
+		assistantCalling("a", "b"),
+		toolResult("a", "img-a"),
+		toolResult("b", ""),
 	}
 
-	t.Run("store=false omits thoughts whose encrypted content cannot replay", func(t *testing.T) {
-		var body struct {
-			Input     []map[string]any `json:"input"`
-			Reasoning map[string]any   `json:"reasoning"`
+	wireItemOrder := func(input []any) []string {
+		out := make([]string, 0, len(input))
+		for _, raw := range input {
+			m := raw.(map[string]any)
+			typ := m["type"].(string)
+			switch typ {
+			case "function_call":
+				out = append(out, "fc:"+m["call_id"].(string))
+			case "function_call_output":
+				out = append(out, "fc_out:"+m["call_id"].(string))
+			case "message":
+				out = append(out, m["role"].(string))
+			default:
+				out = append(out, typ)
+			}
 		}
+		return out
+	}
+
+	wantOrder := []string{"user", "fc:a", "fc:b", "fc_out:a", "fc_out:b", "user"}
+
+	t.Run("SSE", func(t *testing.T) {
+		var body map[string]any
 		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 			w.Header().Set("Content-Type", "text/event-stream")
@@ -165,78 +215,27 @@ func TestResponsesAPI_StatelessDropsNonReplayableReasoning(t *testing.T) {
 		}))
 		defer ts.Close()
 
-		// Use vertexEndpoint host via newInputConversion directly, plus full HTTP check via ts.URL.
-		statelessCfg := responsesConfig{store: false}
-		conv := statelessCfg.newInputConversion(messages, vertexEndpoint)
-		items, err := convertMessagesToInput(messages, conv)
-		require.NoError(t, err)
-		assert.Equal(t, []string{"user", "reasoning:enc:rs_from_vertex", "assistant"}, responsesShape(items))
-
-		// Verify end-to-end through Generate with WithStore(false): a same-endpoint
-		// encrypted thought survives, while foreign thoughts and a same-endpoint
-		// thought without encrypted content are omitted.
-		tsOrigin := map[string]string{
-			reasoningFormatKey:   responsesReasoningFormat,
-			reasoningEndpointKey: reasoningEndpoint(ts.URL),
-		}
-		httpMessages := []llms.Message{
-			{Role: "user", Content: content.FromText("hi")},
-			{
-				Role: "assistant",
-				Content: content.Content{
-					&content.Thought{ID: "rs_from_openrouter", Encrypted: "enc-or"},
-					&content.Thought{ID: "rs_from_openai", Encrypted: "enc-oai", Metadata: otherOrigin},
-					&content.Thought{ID: "rs_same_no_enc", Metadata: tsOrigin},
-					&content.Thought{ID: "rs_same_enc", Encrypted: "enc-local", Metadata: tsOrigin},
-					&content.Text{Text: "hello"},
-				},
-			},
-		}
 		stream := NewResponsesAPI("", "muse-ember-1.0").
-			WithEndpoint(ts.URL, "Google").
-			WithStore(false).
-			WithThinking(EffortMax).
-			Generate(context.Background(), content.FromText("sys"), httpMessages, nil, nil)
+			WithEndpoint(ts.URL, "Vertex").
+			Generate(context.Background(), content.FromText("sys"), messages, nil, nil)
 		for range stream.Iter() {
 		}
 		require.NoError(t, stream.Err())
-		// Only user, the surviving same-endpoint encrypted reasoning item, and assistant remain.
-		require.Len(t, body.Input, 3)
-		assert.Equal(t, "reasoning", body.Input[1]["type"])
-		assert.Equal(t, "rs_same_enc", body.Input[1]["id"])
-		assert.Equal(t, "enc-local", body.Input[1]["encrypted_content"])
-		assert.Equal(t, "max", body.Reasoning["effort"])
-
-		// Verify WebSocketResponsesAPI uses the same stateless conversion and tool-batch ordering.
-		ws := NewWebSocketResponsesAPI("", "muse-ember-1.0").
-			WithEndpoint(vertexEndpoint, "Google").
-			WithStore(false)
-		wsMessages := append(append([]llms.Message{}, messages...),
-			assistantCalling("a", "b"),
-			toolResult("a", "img-a"),
-			toolResult("b", ""),
-		)
-		wsItems, err := convertMessagesToInput(wsMessages, ws.newInputConversion(wsMessages, ws.endpoint))
-		require.NoError(t, err)
-		assert.Equal(t, []string{
-			"user",
-			"reasoning:enc:rs_from_vertex",
-			"assistant",
-			"fc:a", "fc:b", "fc_out:a", "fc_out:b", "user:img-a",
-		}, responsesShape(wsItems))
+		assert.Equal(t, wantOrder, wireItemOrder(body["input"].([]any)))
 	})
 
-	t.Run("store=true preserves ID-only replay for legacy thoughts", func(t *testing.T) {
-		statefulCfg := responsesConfig{store: true}
-		conv := statefulCfg.newInputConversion(messages, vertexEndpoint)
-		items, err := convertMessagesToInput(messages, conv)
-		require.NoError(t, err)
-		assert.Equal(t, []string{
-			"user",
-			"reasoning:rs_from_openrouter",
-			"reasoning:rs_from_openai",
-			"reasoning:enc:rs_from_vertex",
-			"assistant",
-		}, responsesShape(items))
+	t.Run("WebSocket", func(t *testing.T) {
+		var body map[string]any
+		wsServer := captureWSRequestServer(t, func(req map[string]any) { body = req })
+		defer wsServer.Close()
+
+		ws := NewWebSocketResponsesAPI("", "muse-ember-1.0").WithEndpoint(wsEndpoint(wsServer), "Vertex")
+		defer ws.Close()
+
+		stream := ws.Generate(context.Background(), content.FromText("sys"), messages, nil, nil)
+		for range stream.Iter() {
+		}
+		require.NoError(t, stream.Err())
+		assert.Equal(t, wantOrder, wireItemOrder(body["input"].([]any)))
 	})
 }
