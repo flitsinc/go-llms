@@ -173,6 +173,11 @@ func TestConvertMessages_ToolResultImagesFollowTheirBatch(t *testing.T) {
 			items, err := api.newInputConversion(tc.messages, api.endpoint).convertMessages(tc.messages)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, responsesShape(items))
+			if tc.name == "error tool result with image stays grouped with its batch" {
+				out, ok := items[2].(FunctionCallOutput)
+				require.True(t, ok)
+				assert.JSONEq(t, `{"error":"failed"}`, out.Output)
+			}
 		})
 	}
 }
@@ -207,9 +212,14 @@ func TestResponsesAPI_GenerateToolBatchOrderEndToEnd(t *testing.T) {
 	wantOrder := []string{"user", "fc:a", "fc:b", "fc_out:a", "fc_out:b", "user"}
 
 	t.Run("SSE", func(t *testing.T) {
-		var body map[string]any
+		requests := make(chan map[string]any, 1)
 		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode SSE request: %v", err)
+			} else {
+				requests <- body
+			}
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = w.Write([]byte("data: {\"type\":\"response.completed\"}\n\n"))
 		}))
@@ -221,12 +231,12 @@ func TestResponsesAPI_GenerateToolBatchOrderEndToEnd(t *testing.T) {
 		for range stream.Iter() {
 		}
 		require.NoError(t, stream.Err())
+		body := <-requests
 		assert.Equal(t, wantOrder, wireItemOrder(body["input"].([]any)))
 	})
 
 	t.Run("WebSocket", func(t *testing.T) {
-		var body map[string]any
-		wsServer := captureWSRequestServer(t, func(req map[string]any) { body = req })
+		wsServer, requests := captureWSRequestServer(t)
 		defer wsServer.Close()
 
 		ws := NewWebSocketResponsesAPI("", "muse-ember-1.0").WithEndpoint(wsEndpoint(wsServer), "Vertex")
@@ -236,6 +246,7 @@ func TestResponsesAPI_GenerateToolBatchOrderEndToEnd(t *testing.T) {
 		for range stream.Iter() {
 		}
 		require.NoError(t, stream.Err())
+		body := <-requests
 		assert.Equal(t, wantOrder, wireItemOrder(body["input"].([]any)))
 	})
 }
