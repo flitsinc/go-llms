@@ -362,13 +362,11 @@ func (m *WebSocketResponsesAPI) Generate(
 	// previousResponseID when it is set.
 	request := func(msgs []llms.Message, previousResponseID string) ([]byte, error) {
 		input := slices.Clone(systemInputs)
-		for _, msg := range msgs {
-			msgInputs, err := convertMessageToInput(msg, conversion)
-			if err != nil {
-				return nil, fmt.Errorf("websocket: failed to convert message role=%s: %w", msg.Role, err)
-			}
-			input = append(input, msgInputs...)
+		msgInputs, err := convertMessagesToInput(msgs, conversion)
+		if err != nil {
+			return nil, fmt.Errorf("websocket: %w", err)
 		}
+		input = append(input, msgInputs...)
 		limitPromptCacheBreakpoints(input)
 		return m.buildRequestEnvelope(input, instructions, previousResponseID, toolbox, jsonOutputSchema)
 	}

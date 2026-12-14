@@ -206,13 +206,11 @@ func (m *ResponsesAPI) Generate(
 	if err != nil {
 		return newResponsesStreamError(fmt.Errorf("responses: failed to convert system message: %w", err))
 	}
-	for _, msg := range messages {
-		msgInputs, err := convertMessageToInput(msg, conversion)
-		if err != nil {
-			return newResponsesStreamError(fmt.Errorf("responses: failed to convert message role=%s: %w", msg.Role, err))
-		}
-		input = append(input, msgInputs...)
+	msgInputs, err := convertMessagesToInput(messages, conversion)
+	if err != nil {
+		return newResponsesStreamError(fmt.Errorf("responses: %w", err))
 	}
+	input = append(input, msgInputs...)
 	limitPromptCacheBreakpoints(input)
 
 	payload, err := m.buildResponsesPayload(input, instructions, toolbox, jsonOutputSchema)
@@ -462,6 +460,11 @@ type inputConversion struct {
 	// cacheBreakpoints sends cache hints as prompt cache breakpoints (see
 	// ResponsesAPI.WithPromptCacheBreakpoints).
 	cacheBreakpoints bool
+	// stateless is true when the request sends store: false. On a stateless
+	// endpoint the server keeps no reasoning items to resolve by ID, so a
+	// thought whose encrypted content cannot be replayed to this endpoint is
+	// omitted rather than sent as a bare ID reference.
+	stateless bool
 }
 
 // newInputConversion prepares the conversion of a request's system prompt and
@@ -469,6 +472,7 @@ type inputConversion struct {
 func (c *responsesConfig) newInputConversion(messages []llms.Message, endpoint string) inputConversion {
 	conversion := newInputConversion(messages, endpoint)
 	conversion.cacheBreakpoints = c.promptCacheBreakpoints
+	conversion.stateless = !c.store
 	return conversion
 }
 
@@ -563,6 +567,17 @@ func convertMessageToInput(msg llms.Message, conversion inputConversion) ([]Resp
 				if v.ID == "" || seenReasoningIDs[v.ID] {
 					continue
 				}
+				replaysEncrypted := conversion.replaysEncrypted(v)
+				// On a stateless request (store: false) no server-side item
+				// exists to resolve a bare reasoning ID, and stateless
+				// Responses endpoints such as Vertex Meta Muse Ember reject a
+				// reasoning item without encrypted_content with 400
+				// invalid_reasoning_replay. Drop thoughts whose encrypted
+				// content cannot be replayed to this endpoint so switching
+				// routes mid-conversation does not fail on old thoughts.
+				if conversion.stateless && !replaysEncrypted {
+					continue
+				}
 				flushOutput()
 				// Encrypted content carries the reasoning itself, so OpenAI
 				// need not find the item in the organization that stored it.
@@ -576,7 +591,7 @@ func convertMessageToInput(msg llms.Message, conversion inputConversion) ([]Resp
 				// Responses API (Anthropic's redacted thinking also carries
 				// Encrypted) and is skipped above.
 				reasoning := Reasoning{Type: "reasoning", ID: v.ID, Summary: []ReasoningSummary{}}
-				if conversion.replaysEncrypted(v) {
+				if replaysEncrypted {
 					reasoning.EncryptedContent = v.Encrypted
 				}
 				if v.Text != "" {
@@ -630,53 +645,103 @@ func convertMessageToInput(msg llms.Message, conversion inputConversion) ([]Resp
 		return items, nil
 
 	case "tool":
-		// A tool result message.
-		var outputStr string
-		var outputIsJSON bool
-		if len(msg.Content) > 0 {
-			switch v := msg.Content[0].(type) {
-			case *content.Text:
-				outputStr = v.Text
-			case *content.JSON:
-				outputStr = string(v.Data)
-				outputIsJSON = true
-			}
+		output, extra, err := convertToolMessageToInput(msg, conversion)
+		if err != nil {
+			return nil, err
 		}
-		if msg.IsError {
-			outputStr = errorWrappedToolOutput(outputStr, outputIsJSON)
-		}
-
-		if len(msg.Content) > 1 {
-			secondaryContent, err := conversion.inputContent(msg.Content[1:])
-			if err != nil {
-				return nil, err
-			}
-			if len(secondaryContent) > 0 {
-				items = append(items, InputMessage{
-					Type:    "message",
-					Role:    "user",
-					Content: secondaryContent,
-				})
-			}
-		}
-
-		if conversion.customCallIDs[msg.ToolCallID] {
-			items = append(items, CustomToolCallOutput{
-				Type:   "custom_tool_call_output",
-				CallID: msg.ToolCallID,
-				Output: outputStr,
-			})
-		} else {
-			items = append(items, FunctionCallOutput{
-				Type:   "function_call_output",
-				CallID: msg.ToolCallID,
-				Output: outputStr,
-			})
+		items = append(items, output)
+		if extra != nil {
+			items = append(items, *extra)
 		}
 		return items, nil
 	}
 
 	return nil, fmt.Errorf("unsupported role %q", msg.Role)
+}
+
+// convertToolMessageToInput converts a single tool result into its
+// function_call_output / custom_tool_call_output item and any secondary
+// content (such as a screenshot image) as a separate user InputMessage. The
+// caller decides where the user message goes: convertMessagesToInput holds it
+// until the end of the tool batch so providers that reject interleaved user
+// messages inside a parallel tool batch (such as Vertex Meta Muse Ember) see
+// all tool outputs together first.
+func convertToolMessageToInput(msg llms.Message, conversion inputConversion) (ResponseInput, *InputMessage, error) {
+	var outputStr string
+	var outputIsJSON bool
+	if len(msg.Content) > 0 {
+		switch v := msg.Content[0].(type) {
+		case *content.Text:
+			outputStr = v.Text
+		case *content.JSON:
+			outputStr = string(v.Data)
+			outputIsJSON = true
+		}
+	}
+	if msg.IsError {
+		outputStr = errorWrappedToolOutput(outputStr, outputIsJSON)
+	}
+
+	var extra *InputMessage
+	if len(msg.Content) > 1 {
+		secondaryContent, err := conversion.inputContent(msg.Content[1:])
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(secondaryContent) > 0 {
+			extra = &InputMessage{
+				Type:    "message",
+				Role:    "user",
+				Content: secondaryContent,
+			}
+		}
+	}
+
+	if conversion.customCallIDs[msg.ToolCallID] {
+		return CustomToolCallOutput{
+			Type:   "custom_tool_call_output",
+			CallID: msg.ToolCallID,
+			Output: outputStr,
+		}, extra, nil
+	}
+	return FunctionCallOutput{
+		Type:   "function_call_output",
+		CallID: msg.ToolCallID,
+		Output: outputStr,
+	}, extra, nil
+}
+
+// convertMessagesToInput converts a conversation's messages to ResponseInput
+// items, keeping each parallel tool batch's outputs contiguous before flushing
+// any secondary user messages (such as tool-result images). Mirrors
+// chatMessagesFromLLM for the Chat Completions API (ISS-2164).
+func convertMessagesToInput(messages []llms.Message, conversion inputConversion) ([]ResponseInput, error) {
+	var items []ResponseInput
+	var held []ResponseInput
+	for _, msg := range messages {
+		if msg.Role == "tool" {
+			output, extra, err := convertToolMessageToInput(msg, conversion)
+			if err != nil {
+				return nil, fmt.Errorf("failed to convert message role=%s: %w", msg.Role, err)
+			}
+			items = append(items, output)
+			if extra != nil {
+				held = append(held, *extra)
+			}
+			continue
+		}
+		converted, err := convertMessageToInput(msg, conversion)
+		if err != nil {
+			return nil, fmt.Errorf("failed to convert message role=%s: %w", msg.Role, err)
+		}
+		if len(converted) == 0 {
+			continue
+		}
+		items = append(items, held...)
+		held = nil
+		items = append(items, converted...)
+	}
+	return append(items, held...), nil
 }
 
 // inputContent converts content.Content to InputContent array. With

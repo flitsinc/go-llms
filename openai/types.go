@@ -39,6 +39,7 @@ const (
 	EffortMedium  Effort = "medium"
 	EffortHigh    Effort = "high"
 	EffortXHigh   Effort = "xhigh"
+	EffortMax     Effort = "max"
 )
 
 type Verbosity string
