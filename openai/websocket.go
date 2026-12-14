@@ -153,6 +153,11 @@ func (m *WebSocketResponsesAPI) WithParallelToolCalls(parallel bool) *WebSocketR
 	return m
 }
 
+func (m *WebSocketResponsesAPI) WithStrictTools(strict bool) *WebSocketResponsesAPI {
+	m.disableStrictTools = !strict
+	return m
+}
+
 func (m *WebSocketResponsesAPI) WithServiceTier(tier string) *WebSocketResponsesAPI {
 	m.serviceTier = tier
 	return m
@@ -503,7 +508,7 @@ func (m *WebSocketResponsesAPI) ensureConnected(ctx context.Context) error {
 // buildResponsesToolsArray converts a toolbox and special tools into the
 // JSON-serializable tool array used by the Responses API. Shared by both
 // the SSE and WebSocket providers.
-func buildResponsesToolsArray(specialTools []ResponseTool, toolbox *tools.Toolbox) ([]any, error) {
+func buildResponsesToolsArray(specialTools []ResponseTool, toolbox *tools.Toolbox, strictTools bool) ([]any, error) {
 	var toolsArr []any
 	for _, t := range specialTools {
 		toolsArr = append(toolsArr, t)
@@ -520,7 +525,7 @@ func buildResponsesToolsArray(specialTools []ResponseTool, toolbox *tools.Toolbo
 					Name:        schema.Name,
 					Description: schema.Description,
 					Parameters:  &schema.Parameters,
-					Strict:      true,
+					Strict:      strictTools,
 				})
 			}
 		case tools.TextGrammar:

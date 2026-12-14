@@ -29,6 +29,9 @@ type responsesConfig struct {
 	promptCacheBreakpoints bool
 	compaction             *ContextCompaction
 	specialTools           []ResponseTool
+	// disableStrictTools sends function tools with strict: false and leaves
+	// their schemas unpadded (see ResponsesAPI.WithStrictTools).
+	disableStrictTools bool
 	// imageLimitOverrides replace the image limits of the endpoint (see
 	// WithImageLimits).
 	imageLimitOverrides llms.ImageLimits
@@ -150,7 +153,7 @@ func (c *responsesConfig) buildResponsesPayload(
 	}
 
 	if toolbox != nil || len(c.specialTools) > 0 {
-		toolsArr, err := buildResponsesToolsArray(c.specialTools, toolbox)
+		toolsArr, err := buildResponsesToolsArray(c.specialTools, toolbox, !c.disableStrictTools)
 		if err != nil {
 			return nil, err
 		}

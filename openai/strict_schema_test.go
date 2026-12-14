@@ -441,3 +441,40 @@ func TestChatCompletionsPayloadWithStrictToolsPadsFunctionTools(t *testing.T) {
 	assert.JSONEq(t, optionalFieldSchemaPadded, schemaJSON(t, function["parameters"]))
 	assert.Equal(t, map[string]any{"type": "custom", "name": "note", "description": "Write a note", "format": map[string]any{"type": "text"}}, toolsArr[1])
 }
+
+// WithStrictTools(false) on ResponsesAPI sends function tools with strict: false
+// and unpadded schemas, while leaving structured output schemas strict.
+func TestResponsesPayloadWithStrictToolsFalseLeavesFunctionToolsUnpadded(t *testing.T) {
+	functionSchema := tools.FunctionSchema{Name: "task", Description: "Start a task", Parameters: decodeValueSchema(t, optionalFieldSchema)}
+	toolbox := tools.Box(
+		tools.External("Task", &functionSchema, func(r tools.Runner, params json.RawMessage) tools.Result {
+			return tools.SuccessFromString("ok")
+		}),
+	)
+	outputSchema := decodeValueSchema(t, optionalFieldSchema)
+
+	for _, name := range []string{"sse", "websocket"} {
+		t.Run(name, func(t *testing.T) {
+			var payload map[string]any
+			var err error
+			if name == "sse" {
+				api := NewResponsesAPI("", "muse-ember-1.0").WithStrictTools(false)
+				payload, err = api.buildResponsesPayload(nil, "", toolbox, &outputSchema)
+			} else {
+				api := NewWebSocketResponsesAPI("", "muse-ember-1.0").WithStrictTools(false)
+				payload, err = api.buildResponsesPayload(nil, "", toolbox, &outputSchema)
+			}
+			require.NoError(t, err)
+
+			toolsArr := payloadField(t, payload["tools"]).([]any)
+			require.Len(t, toolsArr, 1)
+			fn := toolsArr[0].(map[string]any)
+			assert.Equal(t, false, fn["strict"])
+			assert.JSONEq(t, optionalFieldSchema, schemaJSON(t, fn["parameters"]))
+
+			format := payloadField(t, payload["text"]).(map[string]any)["format"].(map[string]any)
+			assert.Equal(t, true, format["strict"])
+			assert.JSONEq(t, optionalFieldSchemaPadded, schemaJSON(t, format["schema"]))
+		})
+	}
+}

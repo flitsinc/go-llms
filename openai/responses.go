@@ -106,6 +106,16 @@ func (m *ResponsesAPI) WithParallelToolCalls(parallel bool) *ResponsesAPI {
 	return m
 }
 
+// WithStrictTools controls whether function tools are sent with strict: true
+// and OpenAI strict-mode schema padding (default true). Non-OpenAI models
+// served through OpenAI-compatible Responses endpoints (such as Meta Muse on
+// Vertex AI) honor strict: false so open object schemas (e.g. additionalProperties: true)
+// are accepted without strict padding.
+func (m *ResponsesAPI) WithStrictTools(strict bool) *ResponsesAPI {
+	m.disableStrictTools = !strict
+	return m
+}
+
 func (m *ResponsesAPI) WithServiceTier(tier string) *ResponsesAPI {
 	m.serviceTier = tier
 	return m
