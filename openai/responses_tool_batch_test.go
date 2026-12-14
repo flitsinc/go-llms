@@ -103,6 +103,21 @@ func TestConvertMessagesToInput_ToolResultImagesFollowTheirBatch(t *testing.T) {
 			},
 			want: []string{"fc:a", "fc:b", "fc_out:a", "fc_out:b", "user:img-a"},
 		},
+		{
+			name: "custom tool call outputs stay contiguous before held images",
+			messages: []llms.Message{
+				{
+					Role: "assistant",
+					ToolCalls: []llms.ToolCall{
+						{ID: "c1", Name: "patch", Arguments: json.RawMessage(`"diff"`), Metadata: map[string]string{"openai:item_type": "custom_tool_call", "openai:item_id": "item_c1"}},
+						{ID: "f2", Name: "read", Arguments: json.RawMessage(`{}`)},
+					},
+				},
+				toolResult("c1", "img-c1"),
+				toolResult("f2", ""),
+			},
+			want: []string{"custom_fc:c1", "fc:f2", "custom_out:c1", "fc_out:f2", "user:img-c1"},
+		},
 	}
 
 	for _, tc := range testCases {
@@ -157,21 +172,58 @@ func TestResponsesAPI_StatelessDropsNonReplayableReasoning(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []string{"user", "reasoning:enc:rs_from_vertex", "assistant"}, responsesShape(items))
 
-		// Verify end-to-end through Generate with WithStore(false) and a foreign thought.
+		// Verify end-to-end through Generate with WithStore(false): a same-endpoint
+		// encrypted thought survives, while foreign thoughts and a same-endpoint
+		// thought without encrypted content are omitted.
+		tsOrigin := map[string]string{
+			reasoningFormatKey:   responsesReasoningFormat,
+			reasoningEndpointKey: reasoningEndpoint(ts.URL),
+		}
+		httpMessages := []llms.Message{
+			{Role: "user", Content: content.FromText("hi")},
+			{
+				Role: "assistant",
+				Content: content.Content{
+					&content.Thought{ID: "rs_from_openrouter", Encrypted: "enc-or"},
+					&content.Thought{ID: "rs_from_openai", Encrypted: "enc-oai", Metadata: otherOrigin},
+					&content.Thought{ID: "rs_same_no_enc", Metadata: tsOrigin},
+					&content.Thought{ID: "rs_same_enc", Encrypted: "enc-local", Metadata: tsOrigin},
+					&content.Text{Text: "hello"},
+				},
+			},
+		}
 		stream := NewResponsesAPI("", "muse-ember-1.0").
 			WithEndpoint(ts.URL, "Google").
 			WithStore(false).
 			WithThinking(EffortMax).
-			Generate(context.Background(), content.FromText("sys"), messages, nil, nil)
+			Generate(context.Background(), content.FromText("sys"), httpMessages, nil, nil)
 		for range stream.Iter() {
 		}
 		require.NoError(t, stream.Err())
-		// All three thoughts are foreign to ts.URL, so only user + assistant remain.
-		require.Len(t, body.Input, 2)
-		for _, item := range body.Input {
-			assert.NotEqual(t, "reasoning", item["type"])
-		}
+		// Only user, the surviving same-endpoint encrypted reasoning item, and assistant remain.
+		require.Len(t, body.Input, 3)
+		assert.Equal(t, "reasoning", body.Input[1]["type"])
+		assert.Equal(t, "rs_same_enc", body.Input[1]["id"])
+		assert.Equal(t, "enc-local", body.Input[1]["encrypted_content"])
 		assert.Equal(t, "max", body.Reasoning["effort"])
+
+		// Verify WebSocketResponsesAPI uses the same stateless conversion and tool-batch ordering.
+		ws := NewWebSocketResponsesAPI("", "muse-ember-1.0").
+			WithEndpoint(vertexEndpoint, "Google").
+			WithStore(false)
+		wsMessages := append(append([]llms.Message{}, messages...),
+			assistantCalling("a", "b"),
+			toolResult("a", "img-a"),
+			toolResult("b", ""),
+		)
+		wsItems, err := convertMessagesToInput(wsMessages, ws.newInputConversion(wsMessages, ws.endpoint))
+		require.NoError(t, err)
+		assert.Equal(t, []string{
+			"user",
+			"reasoning:enc:rs_from_vertex",
+			"assistant",
+			"fc:a", "fc:b", "fc_out:a", "fc_out:b", "user:img-a",
+		}, responsesShape(wsItems))
 	})
 
 	t.Run("store=true preserves ID-only replay for legacy thoughts", func(t *testing.T) {

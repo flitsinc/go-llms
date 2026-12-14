@@ -47,6 +47,7 @@ func NewWebSocketResponsesAPI(accessToken, model string) *WebSocketResponsesAPI 
 			temperature:       1.0,
 			parallelToolCalls: true,
 			store:             true,
+			strictTools:       true,
 			truncation:        "disabled",
 		},
 		accessToken: accessToken,
@@ -153,8 +154,11 @@ func (m *WebSocketResponsesAPI) WithParallelToolCalls(parallel bool) *WebSocketR
 	return m
 }
 
+// WithStrictTools controls whether function tools are sent with strict: true
+// and OpenAI strict-mode schema padding (default true, unlike
+// ChatCompletionsAPI.WithStrictTools which opts in from a default of false).
 func (m *WebSocketResponsesAPI) WithStrictTools(strict bool) *WebSocketResponsesAPI {
-	m.disableStrictTools = !strict
+	m.strictTools = strict
 	return m
 }
 

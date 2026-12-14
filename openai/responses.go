@@ -35,6 +35,7 @@ func NewResponsesAPI(accessToken, model string) *ResponsesAPI {
 			temperature:       1.0,
 			parallelToolCalls: true,
 			store:             true,
+			strictTools:       true,
 			truncation:        "disabled",
 		},
 		accessToken: accessToken,
@@ -107,12 +108,13 @@ func (m *ResponsesAPI) WithParallelToolCalls(parallel bool) *ResponsesAPI {
 }
 
 // WithStrictTools controls whether function tools are sent with strict: true
-// and OpenAI strict-mode schema padding (default true). Non-OpenAI models
-// served through OpenAI-compatible Responses endpoints (such as Meta Muse on
-// Vertex AI) honor strict: false so open object schemas (e.g. additionalProperties: true)
-// are accepted without strict padding.
+// and OpenAI strict-mode schema padding (default true, unlike
+// ChatCompletionsAPI.WithStrictTools which opts in from a default of false).
+// Non-OpenAI models served through OpenAI-compatible Responses endpoints (such
+// as Meta Muse on Vertex AI) honor strict: false so open object schemas (e.g.
+// additionalProperties: true) are accepted without strict padding.
 func (m *ResponsesAPI) WithStrictTools(strict bool) *ResponsesAPI {
-	m.disableStrictTools = !strict
+	m.strictTools = strict
 	return m
 }
 
@@ -524,10 +526,16 @@ func (c inputConversion) replaysEncrypted(t *content.Thought) bool {
 	return t.Encrypted != "" && c.reasoningEndpoint != "" && t.Metadata[reasoningEndpointKey] == c.reasoningEndpoint
 }
 
-// convertMessageToInput converts an llms.Message to ResponseInput items. The
-// zero inputConversion is valid when the conversation cannot contain custom
-// tool calls or reasoning to replay.
+// convertMessageToInput converts a single llms.Message to ResponseInput items
+// using the same path as convertMessagesToInput.
 func convertMessageToInput(msg llms.Message, conversion inputConversion) ([]ResponseInput, error) {
+	return convertMessagesToInput([]llms.Message{msg}, conversion)
+}
+
+// convertNonToolMessageToInput converts a non-tool llms.Message to
+// ResponseInput items. The zero inputConversion is valid when the conversation
+// cannot contain custom tool calls or reasoning to replay.
+func convertNonToolMessageToInput(msg llms.Message, conversion inputConversion) ([]ResponseInput, error) {
 	var items []ResponseInput
 
 	switch msg.Role {
@@ -653,17 +661,6 @@ func convertMessageToInput(msg llms.Message, conversion inputConversion) ([]Resp
 		}
 
 		return items, nil
-
-	case "tool":
-		output, extra, err := convertToolMessageToInput(msg, conversion)
-		if err != nil {
-			return nil, err
-		}
-		items = append(items, output)
-		if extra != nil {
-			items = append(items, *extra)
-		}
-		return items, nil
 	}
 
 	return nil, fmt.Errorf("unsupported role %q", msg.Role)
@@ -740,7 +737,7 @@ func convertMessagesToInput(messages []llms.Message, conversion inputConversion)
 			}
 			continue
 		}
-		converted, err := convertMessageToInput(msg, conversion)
+		converted, err := convertNonToolMessageToInput(msg, conversion)
 		if err != nil {
 			return nil, fmt.Errorf("failed to convert message role=%s: %w", msg.Role, err)
 		}

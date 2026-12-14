@@ -443,9 +443,20 @@ func TestChatCompletionsPayloadWithStrictToolsPadsFunctionTools(t *testing.T) {
 }
 
 // WithStrictTools(false) on ResponsesAPI sends function tools with strict: false
-// and unpadded schemas, while leaving structured output schemas strict.
+// and unpadded schemas (including open-object schemas like additionalProperties: {}
+// that strict padding would rewrite to false), while leaving structured output
+// schemas strict.
 func TestResponsesPayloadWithStrictToolsFalseLeavesFunctionToolsUnpadded(t *testing.T) {
-	functionSchema := tools.FunctionSchema{Name: "task", Description: "Start a task", Parameters: decodeValueSchema(t, optionalFieldSchema)}
+	openObjectSchema := `{
+		"type": "object",
+		"properties": {
+			"name": {"type": "string"},
+			"meta": {"type": "object", "additionalProperties": {}},
+			"extra": {"type": "object", "additionalProperties": true}
+		},
+		"required": ["name"]
+	}`
+	functionSchema := tools.FunctionSchema{Name: "task", Description: "Start a task", Parameters: decodeValueSchema(t, openObjectSchema)}
 	toolbox := tools.Box(
 		tools.External("Task", &functionSchema, func(r tools.Runner, params json.RawMessage) tools.Result {
 			return tools.SuccessFromString("ok")
@@ -470,11 +481,20 @@ func TestResponsesPayloadWithStrictToolsFalseLeavesFunctionToolsUnpadded(t *test
 			require.Len(t, toolsArr, 1)
 			fn := toolsArr[0].(map[string]any)
 			assert.Equal(t, false, fn["strict"])
-			assert.JSONEq(t, optionalFieldSchema, schemaJSON(t, fn["parameters"]))
+			assert.JSONEq(t, openObjectSchema, schemaJSON(t, fn["parameters"]))
 
 			format := payloadField(t, payload["text"]).(map[string]any)["format"].(map[string]any)
 			assert.Equal(t, true, format["strict"])
 			assert.JSONEq(t, optionalFieldSchemaPadded, schemaJSON(t, format["schema"]))
 		})
 	}
+
+	// Contrast with default strictTools=true: strict is true and additionalProperties: {} becomes false.
+	defaultPayload, err := NewResponsesAPI("", "gpt-5").buildResponsesPayload(nil, "", toolbox, nil)
+	require.NoError(t, err)
+	defaultFn := payloadField(t, defaultPayload["tools"]).([]any)[0].(map[string]any)
+	assert.Equal(t, true, defaultFn["strict"])
+	defaultProps := defaultFn["parameters"].(map[string]any)["properties"].(map[string]any)
+	metaBranch := defaultProps["meta"].(map[string]any)["anyOf"].([]any)[0].(map[string]any)
+	assert.Equal(t, false, metaBranch["additionalProperties"])
 }
