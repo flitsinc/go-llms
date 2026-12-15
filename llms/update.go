@@ -129,8 +129,12 @@ func (u ThinkingDoneUpdate) Type() UpdateType {
 	return UpdateTypeThinkingDone
 }
 
+// MessageStartUpdate signals the start of an assistant message and carries its
+// provider-assigned ID and any provider-specific message metadata (such as
+// "openai:phase") that callers must persist and replay on subsequent turns.
 type MessageStartUpdate struct {
 	MessageID string
+	Metadata  map[string]string
 }
 
 func (u MessageStartUpdate) Type() UpdateType {

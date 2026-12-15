@@ -327,7 +327,10 @@ func (l *LLM) turn(ctx context.Context, updateChan chan<- Update) (bool, error) 
 		switch status {
 		case StreamStatusMessageStart:
 			msg := stream.Message()
-			updateChan <- MessageStartUpdate{MessageID: msg.ID}
+			updateChan <- MessageStartUpdate{
+				MessageID: msg.ID,
+				Metadata:  cloneMetadata(msg.Metadata),
+			}
 
 		case StreamStatusText:
 			updateChan <- TextUpdate{stream.Text()}

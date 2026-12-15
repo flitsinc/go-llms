@@ -584,6 +584,58 @@ func TestResponsesStream_PhaseFieldParsed(t *testing.T) {
 	}
 }
 
+func TestResponsesStream_PhaseClearedOnSubsequentMessageWithoutPhase(t *testing.T) {
+	sse := strings.Join([]string{
+		`data: {"type":"response.created","response":{"id":"resp_1"}}`,
+		`data: {"type":"response.output_item.added","item":{"type":"message","id":"msg_1","role":"assistant","phase":"commentary"},"output_index":0}`,
+		`data: {"type":"response.output_text.delta","delta":"Checking...","item_id":"msg_1","content_index":0}`,
+		`data: {"type":"response.output_item.added","item":{"type":"message","id":"msg_2","role":"assistant"},"output_index":1}`,
+		`data: {"type":"response.output_text.delta","delta":"Done.","item_id":"msg_2","content_index":0}`,
+		`data: {"type":"response.completed","response":{"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}`,
+		"",
+	}, "\n")
+
+	stream := &ResponsesStream{ctx: context.Background(), model: "muse-ember-1.0", stream: strings.NewReader(sse)}
+	var phases []string
+	for status := range stream.Iter() {
+		if status == llms.StreamStatusMessageStart {
+			phases = append(phases, stream.Message().Metadata["openai:phase"])
+		}
+	}
+	require.NoError(t, stream.Err())
+	assert.Equal(t, []string{"commentary", ""}, phases)
+	assert.Nil(t, stream.Message().Metadata)
+}
+
+func TestResponsesAPI_MessageStartUpdateForwardsPhase(t *testing.T) {
+	sse := strings.Join([]string{
+		`data: {"type":"response.created","response":{"id":"resp_1"}}`,
+		`data: {"type":"response.output_item.added","item":{"type":"message","id":"msg_1","role":"assistant","phase":"commentary"},"output_index":0}`,
+		`data: {"type":"response.output_text.delta","delta":"Checking...","item_id":"msg_1","content_index":0}`,
+		`data: {"type":"response.completed","response":{"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}`,
+		"",
+	}, "\n")
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(sse))
+	}))
+	defer server.Close()
+
+	provider := NewResponsesAPI("test-key", "muse-ember-1.0").WithEndpoint(server.URL, "Vertex")
+	client := llms.New(provider)
+	var starts []llms.MessageStartUpdate
+	for update := range client.Chat("hello") {
+		if ms, ok := update.(llms.MessageStartUpdate); ok {
+			starts = append(starts, ms)
+		}
+	}
+	require.NoError(t, client.Err())
+	require.Len(t, starts, 1)
+	assert.Equal(t, "msg_1", starts[0].MessageID)
+	assert.Equal(t, map[string]string{"openai:phase": "commentary"}, starts[0].Metadata)
+}
+
 // Test that phase is preserved through the full round-trip: stream -> Message -> convertMessageToInput -> OutputMessage.
 func TestConvertMessageToInput_PhasePreservedRoundTrip(t *testing.T) {
 	msg := llms.Message{

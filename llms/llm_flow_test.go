@@ -77,6 +77,54 @@ func TestMessageStartUpdateSentWithoutID(t *testing.T) {
 	text, ok := updates[1].(TextUpdate)
 	require.True(t, ok, "Second update should be TextUpdate")
 	assert.Equal(t, "hello world", text.Text)
+	assert.Nil(t, start.Metadata, "Metadata should be nil when provider sets none")
+}
+
+type metadataMessageStartProvider struct {
+	stream *messageStartStream
+}
+
+func (p *metadataMessageStartProvider) Company() string              { return "Metadata Provider" }
+func (p *metadataMessageStartProvider) Model() string                { return "metadata-model" }
+func (p *metadataMessageStartProvider) SetHTTPClient(_ *http.Client) {}
+func (p *metadataMessageStartProvider) Generate(
+	ctx context.Context,
+	systemPrompt content.Content,
+	messages []Message,
+	toolbox *tools.Toolbox,
+	jsonOutputSchema *tools.ValueSchema,
+) ProviderStream {
+	p.stream = &messageStartStream{
+		message: Message{
+			Role:     "assistant",
+			ID:       "msg_phase_1",
+			Content:  content.FromText("working on it"),
+			Metadata: map[string]string{"openai:phase": "commentary"},
+		},
+		text: "working on it",
+	}
+	return p.stream
+}
+
+func TestMessageStartUpdateForwardsClonedMetadata(t *testing.T) {
+	prov := &metadataMessageStartProvider{}
+	llm := New(prov)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
+	defer cancel()
+	updates := runTestChat(ctx, t, llm, "Test message")
+
+	require.NoError(t, llm.Err())
+	require.Len(t, updates, 2)
+
+	start, ok := updates[0].(MessageStartUpdate)
+	require.True(t, ok, "First update should be MessageStartUpdate")
+	assert.Equal(t, "msg_phase_1", start.MessageID)
+	assert.Equal(t, map[string]string{"openai:phase": "commentary"}, start.Metadata)
+
+	// Mutating the update's metadata map must not mutate the provider stream's message.
+	start.Metadata["openai:phase"] = "mutated"
+	assert.Equal(t, "commentary", prov.stream.message.Metadata["openai:phase"])
 }
 
 // TestChatFlow tests the complete chat flow with a tool call and response.

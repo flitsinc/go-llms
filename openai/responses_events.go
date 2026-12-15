@@ -163,6 +163,11 @@ func (p *responsesEventProcessor) processEvent(
 						p.message.Metadata = make(map[string]string)
 					}
 					p.message.Metadata["openai:phase"] = item.Phase
+				} else if p.message.Metadata != nil {
+					delete(p.message.Metadata, "openai:phase")
+					if len(p.message.Metadata) == 0 {
+						p.message.Metadata = nil
+					}
 				}
 				if !yield(llms.StreamStatusMessageStart) {
 					return true
