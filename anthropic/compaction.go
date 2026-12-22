@@ -37,10 +37,12 @@ type ContextCompaction struct {
 // compaction block is surfaced as a content.Compaction in the assistant
 // message and must be replayed verbatim in place of the history it covers.
 //
-// When the messages carry a content.CacheHint, the end of the system prompt
-// gets a prompt cache breakpoint too, so a compaction does not pay to cache the
-// system prompt again. A request that would exceed Anthropic's four breakpoints
-// gives up the first hint in its messages for it, or goes without when that is
+// After a compaction the prompt is the system prompt and a new summary, so the
+// hints in the messages match nothing in the cache. When the messages carry a
+// content.CacheHint, the end of the system prompt therefore gets a prompt cache
+// breakpoint too, a copy of the first of them. A request already at Anthropic's
+// four breakpoints gives up that first hint for it, so its messages are cached
+// only for as long as their later hints ask, or goes without when that hint is
 // the only one.
 // https://platform.claude.com/docs/en/build-with-claude/compaction-threshold#maximizing-cache-hits-with-system-prompts
 func (m *Model) WithContextCompaction(c ContextCompaction) *Model {

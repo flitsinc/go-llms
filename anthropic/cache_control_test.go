@@ -315,38 +315,42 @@ func TestToolsCacheBreakpoint_MarksTheLastToolSent(t *testing.T) {
 }
 
 // sentLifetimes is the cache_control TTL of each block a request sent, "-" for
-// a block without one: its last tool | its system prompt | its messages.
+// a block without one: its tools | its system prompt | its messages.
 func sentLifetimes(t *testing.T, req capturedRequest) string {
 	t.Helper()
-	type block struct {
+	type blocks []struct {
 		CacheControl *CacheControl `json:"cache_control"`
 	}
-	lifetimes := func(blocks ...block) string {
+	lifetimes := func(sent blocks) string {
 		var ttls []string
-		for _, b := range blocks {
-			if b.CacheControl == nil {
+		for _, block := range sent {
+			if block.CacheControl == nil {
 				ttls = append(ttls, "-")
 			} else {
-				ttls = append(ttls, b.CacheControl.TTL)
+				ttls = append(ttls, block.CacheControl.TTL)
 			}
 		}
 		return strings.Join(ttls, " ")
 	}
-	var boxed, system, history []block
-	var messages []struct{ Content []block }
-	require.NoError(t, json.Unmarshal(req.Body["tools"], &boxed))
-	require.NoError(t, json.Unmarshal(req.Body["system"], &system))
-	require.NoError(t, json.Unmarshal(req.Body["messages"], &messages))
-	for _, msg := range messages {
-		history = append(history, msg.Content...)
+	var sent struct {
+		Tools, System blocks
+		Messages      []struct{ Content blocks }
 	}
-	return lifetimes(boxed[len(boxed)-1]) + " | " + lifetimes(system...) + " | " + lifetimes(history...)
+	body, err := json.Marshal(req.Body)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(body, &sent))
+	var messages blocks
+	for _, msg := range sent.Messages {
+		messages = append(messages, msg.Content...)
+	}
+	return lifetimes(sent.Tools) + " | " + lifetimes(sent.System) + " | " + lifetimes(messages)
 }
 
 // A request that can compact caches its system prompt to the end, within
 // Anthropic's four breakpoints and without costing the tools theirs.
 func TestContextCompaction_CachesTheWholeSystemPrompt(t *testing.T) {
 	short, long, tail := hinted("shared", "short"), hinted("shared", "long"), content.FromText("own")
+	box := cacheBreakpointToolbox()
 	unhinted := []llms.Message{{Role: "user", Content: content.FromText("hi")}}
 	asked := []llms.Message{{Role: "user", Content: hinted("hi", "short")}}
 	looped := append(slices.Clone(asked),
@@ -356,24 +360,27 @@ func TestContextCompaction_CachesTheWholeSystemPrompt(t *testing.T) {
 
 	for _, tc := range []struct {
 		name     string
+		toolbox  *tools.Toolbox
 		system   content.Content
 		messages []llms.Message
 		without  string // sentLifetimes when the request cannot compact
 		with     string // and when it can
 	}{
-		{"takes a free breakpoint, for as long as the messages' hint", slices.Concat(long, tail), asked, "1h | 1h - | 5m", "1h | 1h 5m | 5m"},
-		{"leaves the messages' hints alone while one is free", tail, looped, "5m | - | 5m - 5m", "5m | 5m | 5m - 5m"},
-		{"moves the first of the messages' two hints when none is", slices.Concat(short, short, tail), looped, "- | 5m 5m - | 5m - 5m", "- | 5m 5m 5m | - - 5m"},
-		{"moves it too when the tools take the last one", slices.Concat(short, tail), looped, "5m | 5m - | 5m - 5m", "5m | 5m 5m | - - 5m"},
-		{"never moves the messages' only hint", slices.Concat(short, short, tail), asked, "5m | 5m 5m - | 5m", "5m | 5m 5m - | 5m"},
-		{"has nothing to add after a hint at the end", slices.Concat(short, short), looped, "- | 5m 5m | 5m - 5m", "- | 5m 5m | 5m - 5m"},
-		{"does not cache messages that ask for no caching", slices.Concat(short, tail), unhinted, "5m | 5m - | -", "5m | 5m - | -"},
+		{"one system and one message hint: the end gets the message hint's lifetime", box, slices.Concat(long, tail), asked, "- - 1h | 1h - | 5m", "- - 1h | 1h 5m | 5m"},
+		{"no system and two message hints: the end gets the free breakpoint", box, tail, looped, "- - 5m | - | 5m - 5m", "- - 5m | 5m | 5m - 5m"},
+		{"one system and two message hints: the first message hint moves", box, slices.Concat(short, tail), looped, "- - 5m | 5m - | 5m - 5m", "- - 5m | 5m 5m | - - 5m"},
+		{"two system and two message hints: the first message hint moves", box, slices.Concat(long, long, tail), looped, "- - - | 1h 1h - | 5m - 5m", "- - - | 1h 1h 5m | - - 5m"},
+		{"two system hints and one message hint: the message hint stays", box, slices.Concat(short, short, tail), asked, "- - 5m | 5m 5m - | 5m", "- - 5m | 5m 5m - | 5m"},
+		{"no tools: the end gets the breakpoint they would have had", nil, slices.Concat(short, tail), looped, " | 5m - | 5m - 5m", " | 5m 5m | 5m - 5m"},
+		{"a system prompt that ends in a hint is unchanged", box, slices.Concat(short, short), looped, "- - - | 5m 5m | 5m - 5m", "- - - | 5m 5m | 5m - 5m"},
+		{"a request without a system prompt is unchanged", box, nil, asked, "- - 5m |  | 5m", "- - 5m |  | 5m"},
+		{"messages without a hint stay uncached", box, slices.Concat(short, tail), unhinted, "- - 5m | 5m - | -", "- - 5m | 5m - | -"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			model := New("key", "claude-opus-4-8").WithToolsCacheBreakpoint()
-			assert.Equal(t, tc.without, sentLifetimes(t, captureGenerate(t, model, tc.system, tc.messages, cacheBreakpointToolbox())))
+			assert.Equal(t, tc.without, sentLifetimes(t, captureGenerate(t, model, tc.system, tc.messages, tc.toolbox)))
 			model.WithContextCompaction(ContextCompaction{TriggerInputTokens: 100_000})
-			assert.Equal(t, tc.with, sentLifetimes(t, captureGenerate(t, model, tc.system, tc.messages, cacheBreakpointToolbox())))
+			assert.Equal(t, tc.with, sentLifetimes(t, captureGenerate(t, model, tc.system, tc.messages, tc.toolbox)))
 		})
 	}
 }
