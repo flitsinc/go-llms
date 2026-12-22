@@ -41,9 +41,10 @@ type ContextCompaction struct {
 // hints in the messages match nothing in the cache. When the messages carry a
 // content.CacheHint, the end of the system prompt therefore gets a prompt cache
 // breakpoint too, a copy of the first of them. A request already at Anthropic's
-// four breakpoints gives up that first hint for it, so its messages are cached
-// only for as long as their later hints ask, or goes without when that hint is
-// the only one.
+// four breakpoints gives up that first hint for it, or goes without when that
+// hint is the only one. The messages are then cached at their later hints only,
+// for as long as those ask: right for a history that grows, but a request that
+// shares the messages just up to the first hint no longer finds them cached.
 // https://platform.claude.com/docs/en/build-with-claude/compaction-threshold#maximizing-cache-hits-with-system-prompts
 func (m *Model) WithContextCompaction(c ContextCompaction) *Model {
 	m.contextCompaction = &c
