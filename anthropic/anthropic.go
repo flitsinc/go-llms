@@ -250,6 +250,9 @@ func (m *Model) Generate(
 		}
 		payload["system"] = apiSystemPrompt
 	}
+	if m.contextCompaction != nil {
+		m.markSystemEnd(apiSystemPrompt, apiMessages)
+	}
 
 	outputConfig := map[string]any{}
 
