@@ -264,9 +264,11 @@ func (m *Model) Generate(
 		}
 	}
 
+	var allTools []Tool
 	if toolbox != nil {
 		// Build full tool list first.
-		allTools, err := toolsFromToolbox(toolbox)
+		var err error
+		allTools, err = toolsFromToolbox(toolbox)
 		if err != nil {
 			return &Stream{err: err}
 		}
@@ -348,12 +350,10 @@ func (m *Model) Generate(
 			toolChoice = ToolChoice{Type: "auto"}
 		}
 
-		if m.toolsCacheBreakpoint && len(allTools) > 0 {
-			allTools[len(allTools)-1].CacheControl = m.toolsCacheControl(apiSystemPrompt, apiMessages)
-		}
 		payload["tools"] = allTools
 		payload["tool_choice"] = toolChoice
 	}
+	m.addBreakpoints(allTools, apiSystemPrompt, apiMessages)
 
 	if m.adaptiveThinking {
 		thinking := map[string]any{
