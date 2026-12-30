@@ -642,3 +642,5 @@ To fix this, use [fine-grained tool streaming](https://docs.anthropic.com/en/doc
 ## License
 
 MIT License - See LICENSE file for details.
+
+Development uses the Go toolchain declared in `mise.toml`.
