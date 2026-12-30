@@ -603,7 +603,8 @@ func (s *Stream) Usage() llms.Usage {
 	return llms.Usage{
 		CachedInputTokens: 0,
 		InputTokens:       s.usage.PromptTokenCount,
-		OutputTokens:      s.usage.CandidatesTokenCount,
+		OutputTokens:      s.usage.CandidatesTokenCount + s.usage.ThoughtsTokenCount,
+		ReasoningTokens:   s.usage.ThoughtsTokenCount,
 	}
 }
 

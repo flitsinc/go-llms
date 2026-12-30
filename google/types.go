@@ -371,7 +371,10 @@ func messagesFromLLM(m llms.Message) ([]message, error) {
 type usageMetadata struct {
 	PromptTokenCount     int `json:"promptTokenCount"`
 	CandidatesTokenCount int `json:"candidatesTokenCount"`
-	TotalTokenCount      int `json:"totalTokenCount"`
+	// ThoughtsTokenCount is the thinking the model did. Google bills it as
+	// output but leaves it out of CandidatesTokenCount.
+	ThoughtsTokenCount int `json:"thoughtsTokenCount"`
+	TotalTokenCount    int `json:"totalTokenCount"`
 }
 
 type streamingResponse struct {

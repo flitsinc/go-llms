@@ -15,7 +15,11 @@ type Usage struct {
 	CachedInputTokens        int // Number of cached input tokens (cache reads)
 	CacheCreationInputTokens int // Number of input tokens used to create cache (cache writes)
 	InputTokens              int // Number of input tokens
-	OutputTokens             int // Number of output tokens
+	OutputTokens             int // Number of output tokens, including any reasoning tokens
+	// ReasoningTokens is the part of OutputTokens the model spent thinking, for
+	// callers that price reasoning apart from the answer. It is zero when the
+	// provider does not report reasoning separately.
+	ReasoningTokens int
 }
 
 func (u *Usage) Add(other Usage) {
@@ -23,6 +27,7 @@ func (u *Usage) Add(other Usage) {
 	u.CacheCreationInputTokens += other.CacheCreationInputTokens
 	u.InputTokens += other.InputTokens
 	u.OutputTokens += other.OutputTokens
+	u.ReasoningTokens += other.ReasoningTokens
 }
 
 type ProviderStream interface {
