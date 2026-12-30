@@ -132,7 +132,7 @@ func (p *responsesEventProcessor) processImageItem(
 
 // processEvent handles a single parsed ResponseStreamEvent.
 // It calls yield() for each StreamStatus produced (some events produce multiple).
-// Returns done=true when the stream should end (response.completed or error).
+// Returns done=true when the stream should end.
 func (p *responsesEventProcessor) processEvent(
 	event ResponseStreamEvent,
 	rawJSON []byte,
@@ -523,6 +523,14 @@ func (p *responsesEventProcessor) processEvent(
 		"response.image_generation_call.partial_image":
 		// Ignored for now.
 
+	case "response.failed":
+		usage, err := event.responseFailure()
+		if usage != nil {
+			p.usage = usage
+		}
+		p.err = err
+		return true
+
 	case "response.incomplete":
 		if event.Response == nil {
 			p.err = fmt.Errorf("response.incomplete event with no payload")
@@ -605,6 +613,22 @@ func (p *responsesEventProcessor) processEvent(
 	}
 
 	return false
+}
+
+// A response.failed event carries its error inside the response, unlike
+// the top-level error event used for rejected requests.
+func (e ResponseStreamEvent) responseFailure() (*responsesUsage, error) {
+	var response struct {
+		Error *StreamError    `json:"error"`
+		Usage *responsesUsage `json:"usage"`
+	}
+	if err := json.Unmarshal(e.Response, &response); err != nil {
+		return nil, fmt.Errorf("response.failed: failed to parse payload: %w", err)
+	}
+	if response.Error == nil {
+		return response.Usage, fmt.Errorf("response.failed without error details")
+	}
+	return response.Usage, response.Error.err(e.Status)
 }
 
 // isHostedResponsesToolCall reports whether a Responses API custom_tool_call is a

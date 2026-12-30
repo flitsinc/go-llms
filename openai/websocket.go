@@ -327,6 +327,9 @@ func (m *WebSocketResponsesAPI) Warmup(ctx context.Context, instructions string,
 			m.lastMessageCount = 0
 			m.mu.Unlock()
 			return responseID, nil
+		case "response.failed":
+			_, err := event.responseFailure()
+			return "", fmt.Errorf("warmup: %w", err)
 		case "error":
 			if event.Error != nil {
 				return "", fmt.Errorf("warmup: %w", event.Error.err(event.Status))

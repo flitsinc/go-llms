@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/flitsinc/go-llms/content"
 	"github.com/flitsinc/go-llms/llms"
@@ -1022,4 +1023,34 @@ func newInputConversion(messages []llms.Message, endpoint string) inputConversio
 
 func convertMessageToInput(msg llms.Message, conversion inputConversion) ([]ResponseInput, error) {
 	return conversion.convertMessages([]llms.Message{msg})
+}
+
+func TestResponsesStream_Failed(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(`event: response.failed
+data: {"type":"response.failed","response":{"status":"failed","error":{"code":"server_error","message":"Generation failed"},"usage":{"input_tokens":12,"output_tokens":3}}}
+
+`))
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			t.Error(err)
+			return
+		}
+		// Do not send EOF. The failure itself must end the stream.
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	stream := NewResponsesAPI("", "gpt-5").WithEndpoint(server.URL, "Test").
+		Generate(ctx, content.FromText("sys"), []llms.Message{{Role: "user", Content: content.FromText("hi")}}, nil, nil)
+	for range stream.Iter() {
+	}
+	require.NoError(t, ctx.Err(), "waited for EOF after response.failed")
+	require.ErrorContains(t, stream.Err(), "server_error")
+	assert.ErrorContains(t, stream.Err(), "Generation failed")
+	assert.Equal(t, 12, stream.Usage().InputTokens)
+	assert.Equal(t, 3, stream.Usage().OutputTokens)
 }

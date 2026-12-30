@@ -951,3 +951,30 @@ func TestWebSocketStream_ReconnectDoesNotChain(t *testing.T) {
 	assert.NotContains(t, full, "previous_response_id")
 	assert.Len(t, full["input"], 3)
 }
+
+func TestWebSocketResponsesAPI_Failed(t *testing.T) {
+	for _, operation := range []string{"generate", "warmup"} {
+		t.Run(operation, func(t *testing.T) {
+			server := newTestWSServer(t, []string{
+				`{"type":"response.created","response":{"id":"resp_1"}}`,
+				`{"type":"response.failed","response":{"status":"failed","error":{"code":"server_error","message":"Generation failed"}}}`,
+			})
+			defer server.Close()
+			provider := NewWebSocketResponsesAPI("test-token", "gpt-5").WithEndpoint(wsEndpoint(server), "Test")
+			defer provider.Close()
+
+			ctx := context.Background()
+			if operation == "warmup" {
+				id, err := provider.Warmup(ctx, "sys", nil)
+				assert.Empty(t, id)
+				require.ErrorContains(t, err, "Generation failed")
+				return
+			}
+
+			stream := provider.Generate(ctx, content.FromText("sys"), []llms.Message{{Role: "user", Content: content.FromText("hi")}}, nil, nil)
+			for range stream.Iter() {
+			}
+			require.ErrorContains(t, stream.Err(), "Generation failed")
+		})
+	}
+}

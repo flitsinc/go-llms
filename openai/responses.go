@@ -372,7 +372,16 @@ func (s *ResponsesStream) Iter() func(yield func(llms.StreamStatus) bool) {
 	reader := bufio.NewReader(s.stream)
 
 	return func(yield func(llms.StreamStatus) bool) {
-		defer io.Copy(io.Discard, s.stream)
+		defer func() {
+			// Drain successful responses for connection reuse. A failed stream
+			// may stay open after its terminal event, so close it without waiting for EOF.
+			if s.err == nil {
+				_, _ = io.Copy(io.Discard, s.stream)
+			}
+			if body, ok := s.stream.(io.Closer); ok {
+				_ = body.Close()
+			}
+		}()
 		for {
 			select {
 			case <-s.ctx.Done():
